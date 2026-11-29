@@ -323,6 +323,8 @@ pub struct App {
     /// A release newer than this build, and whether its setup is downloading.
     update: Option<updater::Release>,
     updating: bool,
+    /// Started without a click (outside a room): a failure does not open the browser.
+    auto_update: bool,
 }
 
 pub const NAME_INPUT: &str = "name-input";
@@ -699,8 +701,15 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::CheckUpdate => return Task::perform(updater::check(), Message::UpdateFound),
         Message::UpdateFound(Some(release)) => {
             if app.update.as_ref().map(|known| known.version) != Some(release.version) {
-                app.notice = Some((format!("Nova versão {} disponível no menu da bandeja", release.label()), Instant::now()));
+                // Few people clicked the tray item (1.0.2 kept most installs for weeks): outside a room, just update.
+                let auto = app.running.is_none() && !app.updating && updater::can_install(&release);
+                let text = if auto { format!("Atualizando para a versão {}…", release.label()) } else { format!("Nova versão {} disponível no menu da bandeja", release.label()) };
+                app.notice = Some((text, Instant::now()));
                 app.update = Some(release);
+                if auto {
+                    app.auto_update = true;
+                    return update(app, Message::Update);
+                }
             }
         }
         Message::UpdateFound(None) => {}
@@ -722,8 +731,8 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             app.updating = false;
             telemetry::warn(&format!("update failed: {error}"));
             app.notice = Some((format!("Não foi possível atualizar: {error}"), Instant::now()));
-            // The page still has the setup to run by hand.
-            if let Some(release) = &app.update {
+            // The page still has the setup to run by hand; the tray item stays for a retry.
+            if let Some(release) = app.update.as_ref().filter(|_| !std::mem::take(&mut app.auto_update)) {
                 updater::open_page(release);
             }
         }
