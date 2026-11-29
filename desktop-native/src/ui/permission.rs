@@ -45,11 +45,20 @@ pub fn open_settings(media: Media) {
     let _ = std::process::Command::new(opener).arg(page).spawn();
 }
 
-/// Drops the engine's "CODE: " prefix before a message reaches a toast.
+/// Drops the engine's "CODE: " prefix before a message reaches a toast, and puts the capture and
+/// audio codes that reached users raw (telemetry "toast: dxgi-capture-failed") into words.
 pub fn plain(error: &str) -> &str {
-    match error.split_once(": ") {
+    let rest = match error.split_once(": ") {
         Some((code, rest)) if !code.is_empty() && code.chars().all(|c| c.is_ascii_uppercase() || c == '_') => rest,
         _ => error,
+    };
+    match rest {
+        "window-closed" => "A janela compartilhada foi fechada.",
+        "dxgi-capture-failed" | "capture-failed" => "O sistema interrompeu a captura da tela. Compartilhe de novo.",
+        "playout device unavailable" | "platform ADM unavailable" | "playout state was not applied" => "A saída de áudio escolhida não está disponível. Escolha outra no dock.",
+        // libwebrtc's RtcError text ("Internal - Failed to set local offer sdp: …").
+        _ if rest.starts_with("Internal - ") => "Falha na conexão com um participante. Se a tela dele não aparecer, saia e entre na sala de novo.",
+        _ => rest,
     }
 }
 
@@ -92,5 +101,9 @@ mod tests {
         assert!(help(Media::Microphone, "DEVICE_LOST: recording device unavailable").starts_with("Não foi possível iniciar o microfone"));
         assert_eq!(plain("DEVICE_LOST: a câmera parou."), "a câmera parou.");
         assert_eq!(plain("Sem conexão: tente de novo"), "Sem conexão: tente de novo");
+        assert_eq!(plain("window-closed"), "A janela compartilhada foi fechada.");
+        assert!(plain("dxgi-capture-failed").starts_with("O sistema interrompeu"));
+        assert!(plain("DEVICE_LOST: playout device unavailable").starts_with("A saída de áudio"));
+        assert!(plain("Internal - Failed to set local offer sdp: Failed to set local video description").starts_with("Falha na conexão"));
     }
 }
