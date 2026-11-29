@@ -30,6 +30,7 @@ import screenshare.common.PacketSide.CLIENT
 import screenshare.common.ShareProblem
 import screenshare.common.SocketUser
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 class Room(
     val id: String,
@@ -38,7 +39,8 @@ class Room(
 ) {
     private val logger = LoggerFactory.getLogger(Room::class.java)
 
-    private val messages = mutableListOf<ChatMessage>()
+    // Each socket adds from its own coroutine while a join reads the history: a plain list threw there.
+    private val messages = CopyOnWriteArrayList<ChatMessage>()
 
     val isEmpty: Boolean
         get() = users.isEmpty()
