@@ -198,7 +198,7 @@ fn share_again_label(title: Option<&str>) -> String {
 }
 
 fn tooltip(state: &State) -> String {
-    let mut text = format!("Screenshare · {} participantes", state.participants);
+    let mut text = format!("Screenshare · {} {}", state.participants, if state.participants == 1 { "participante" } else { "participantes" });
     if state.sharing {
         text += " · Compartilhando a tela";
     } else if state.remote_sharing {

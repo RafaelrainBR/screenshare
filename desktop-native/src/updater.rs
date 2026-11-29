@@ -90,7 +90,8 @@ fn newest(releases: Vec<GhRelease>, current: Version, package: impl Fn(&str) -> 
 
 fn client() -> Result<reqwest::Client, String> {
     // GitHub's API refuses requests without a User-Agent.
-    reqwest::Client::builder().user_agent("screenshare-native").build().map_err(|error| error.to_string())
+    // A stalled download would keep "Baixando a versão…" until a restart; 10 min fits a slow line.
+    reqwest::Client::builder().user_agent("screenshare-native").connect_timeout(std::time::Duration::from_secs(30)).timeout(std::time::Duration::from_secs(600)).build().map_err(|error| error.to_string())
 }
 
 /// A release newer than this build, if any. Errors (offline, rate limit) just mean "try later".
@@ -124,7 +125,7 @@ pub async fn check() -> Option<Release> {
 
 /// The release releases/latest redirects to, with the asset names release-native.yml always uploads.
 async fn latest_redirect() -> Result<GhRelease, String> {
-    let client = reqwest::Client::builder().user_agent("screenshare-native").redirect(reqwest::redirect::Policy::none()).build().map_err(|error| error.to_string())?;
+    let client = reqwest::Client::builder().user_agent("screenshare-native").timeout(std::time::Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(|error| error.to_string())?;
     let response = client.get(LATEST).send().await.map_err(|error| error.to_string())?;
     let location = response.headers().get(reqwest::header::LOCATION).and_then(|value| value.to_str().ok()).ok_or_else(|| format!("no redirect ({})", response.status()))?;
     from_latest_location(location, package).ok_or_else(|| format!("unexpected redirect: {location}"))

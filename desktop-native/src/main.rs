@@ -730,7 +730,7 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::UpdateStarted(Err(error)) => {
             app.updating = false;
             telemetry::warn(&format!("update failed: {error}"));
-            app.notice = Some((format!("Não foi possível atualizar: {error}"), Instant::now()));
+            app.notice = Some(("Não foi possível atualizar agora. Tente de novo pelo menu da bandeja.".into(), Instant::now()));
             // The page still has the setup to run by hand; the tray item stays for a retry.
             if let Some(release) = app.update.as_ref().filter(|_| !std::mem::take(&mut app.auto_update)) {
                 updater::open_page(release);
@@ -750,7 +750,10 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::Draft(value) => app.draft = value,
         Message::Send => {
             if let Some(running) = &app.running {
-                if !app.draft.trim().is_empty() {
+                if app.view.local_socket_id.is_none() {
+                    // A reconnect drops queued messages: keep the text for when the room is back.
+                    app.notice = Some(("Sem conexão com a sala. A mensagem fica no campo até reconectar.".into(), Instant::now()));
+                } else if !app.draft.trim().is_empty() {
                     let _ = running.chat.send((app.view.generation, std::mem::take(&mut app.draft)));
                 }
             }
@@ -1141,7 +1144,10 @@ fn audio_busy(since_sent: Option<Duration>, pending: usize) -> bool {
 
 fn audio(app: &mut App, control: AudioControl) {
     app.audio_sent = Some(Instant::now());
-    app.mic_attempt = matches!(control, AudioControl::Microphone { enabled: true, .. });
+    // Volume and output commands go out on their own (ticks, reconnects): only the microphone's own counts.
+    if let AudioControl::Microphone { enabled, .. } = &control {
+        app.mic_attempt = *enabled;
+    }
     if let Some(running) = &app.running {
         let _ = running.audio.send((app.view.generation, control));
     }
@@ -1165,13 +1171,14 @@ fn tick(app: &mut App) -> Task<Message> {
     let mut unfocus = Task::none();
     if app.view.camera_error != app.seen_camera_error {
         app.seen_camera_error.clone_from(&app.view.camera_error);
-        if let Some(error) = &app.view.camera_error {
+        // Still connecting is not a permission problem: that one stays a toast.
+        if let Some(error) = app.view.camera_error.as_ref().filter(|error| !error.starts_with("NOT_CONNECTED")) {
             app.permission = Some((ui::permission::Media::Camera, ui::permission::help(ui::permission::Media::Camera, error)));
         }
     }
     if app.view.audio_error != app.seen_audio_error {
         app.seen_audio_error.clone_from(&app.view.audio_error);
-        if let Some(error) = app.view.audio_error.as_ref().filter(|_| app.mic_attempt) {
+        if let Some(error) = app.view.audio_error.as_ref().filter(|error| app.mic_attempt && !error.starts_with("NOT_CONNECTED")) {
             app.permission = Some((ui::permission::Media::Microphone, ui::permission::help(ui::permission::Media::Microphone, error)));
         }
     }
@@ -1214,7 +1221,8 @@ fn tick(app: &mut App) -> Task<Message> {
         }
     }
     let camera_off = matches!(app.view.camera_state.as_str(), "" | "ended");
-    let screen_settled = app.view.screen_state == "active" || (app.view.screen_state == "ended" && app.view.screen_error.is_some());
+    // A start refused before the engine (still connecting) leaves the state "" with an error: settled too.
+    let screen_settled = app.view.screen_state == "active" || (matches!(app.view.screen_state.as_str(), "" | "ended") && app.view.screen_error.is_some());
     if camera_off && ((app.camera_after_share && screen_settled) || app.camera_restart) {
         app.camera_after_share = false;
         app.camera_restart = false;
