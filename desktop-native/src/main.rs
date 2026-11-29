@@ -639,6 +639,8 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
             startup::save_recent_rooms(&app.rooms);
         }
         Message::Name(value) => app.name = value,
+        // The app restarts when the download ends: a room opened meanwhile would drop.
+        Message::Join if app.auto_update && app.updating => app.notice = Some(("Atualizando o app; tente entrar em alguns segundos.".into(), Instant::now())),
         Message::Join if app.running.is_none() && !app.name.trim().is_empty() => {
             // Empty code creates a room, like the web join form.
             app.room = match room_code(&app.room) {
@@ -701,8 +703,10 @@ fn update(app: &mut App, message: Message) -> Task<Message> {
         Message::CheckUpdate => return Task::perform(updater::check(), Message::UpdateFound),
         Message::UpdateFound(Some(release)) => {
             if app.update.as_ref().map(|known| known.version) != Some(release.version) {
-                // Few people clicked the tray item (1.0.2 kept most installs for weeks): outside a room, just update.
-                let auto = app.running.is_none() && !app.updating && updater::can_install(&release);
+                // Few people clicked the tray item (1.0.2 kept most installs for weeks). Idle in the tray
+                // or just started with Windows, update; a window someone just opened is left alone.
+                let idle = !app.visible || startup::launched_at_login();
+                let auto = idle && app.running.is_none() && !app.updating && updater::can_install(&release);
                 let text = if auto { format!("Atualizando para a versão {}…", release.label()) } else { format!("Nova versão {} disponível no menu da bandeja", release.label()) };
                 app.notice = Some((text, Instant::now()));
                 app.update = Some(release);
