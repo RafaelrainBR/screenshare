@@ -337,6 +337,8 @@ pub struct Session {
     generation: u64,
     view: SessionView,
     unconfirmed_chat: HashMap<String, Instant>,
+    /// Our ids from before a reconnect: the server lists them until its ping timeout, as a copy of us.
+    pub stale: HashSet<String>,
 }
 
 impl Session {
@@ -350,6 +352,7 @@ impl Session {
             generation: 1,
             view: SessionView::default(),
             unconfirmed_chat: HashMap::new(),
+            stale: HashSet::new(),
         }
     }
 
@@ -486,7 +489,7 @@ impl Session {
                 let users: Vec<_> = packet
                     .users
                     .into_iter()
-                    .filter(|u| u.room_id == self.room)
+                    .filter(|u| u.room_id == self.room && !self.stale.contains(&u.socket_id))
                     .collect();
                 self.view.participants = users
                     .iter()
@@ -814,6 +817,7 @@ async fn run_inner(
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut reconnect = 0;
     let mut ui_generation = 0;
+    let mut stale = HashSet::new();
     loop {
         if Instant::now() >= deadline {
             return Ok(());
@@ -846,6 +850,7 @@ async fn run_inner(
             None => RustEngine::new(config)?,
         };
         let mut session = Session::new(room.to_owned(), name.to_owned());
+        session.stale.clone_from(&stale);
         let handshake_timeout =
             Duration::from_secs(30).min(deadline.saturating_duration_since(Instant::now()));
         let connection = tokio::time::timeout(handshake_timeout, connect_async(endpoint))
@@ -1164,6 +1169,7 @@ async fn run_inner(
             }
         }
         let _ = socket.close(None).await;
+        stale.extend(session.identity().map(str::to_owned));
         for action in session.invalidate() {
             engine_action(&mut engine, &mut VecDeque::new(), action)?;
         }
@@ -1335,6 +1341,17 @@ mod tests {
         server.abort();
         assert_eq!(result.unwrap(), Ok(()));
         assert_eq!(joins.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
+    fn our_socket_from_before_a_reconnect_is_not_listed() {
+        let mut s = Session::new("room".into(), "alice".into());
+        s.stale.insert("old".into());
+        s.receive(r#"{"type":"room-joined","rid":"room","sid":"new"}"#, 1).unwrap();
+        let actions = s.receive(r#"{"type":"user-list","rid":"room","users":[{"socketId":"old","username":"alice","roomId":"room"},{"socketId":"new","username":"alice","roomId":"room"},{"socketId":"b","username":"bob","roomId":"room"}]}"#, 1).unwrap();
+        let ids: Vec<_> = s.view.participants.iter().map(|p| p.socket_id.as_str()).collect();
+        assert_eq!(ids, ["new", "b"]);
+        assert!(!format!("{actions:?}").contains("\"old\""));
     }
 
     #[test]
