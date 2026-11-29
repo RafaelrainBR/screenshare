@@ -100,7 +100,8 @@ class RTCPeerConnectionDecorator(
         newTrack: MediaStreamTrack,
     ) {
         if (oldTrackId == null) return
-        senderForTrack(oldTrackId)?.replaceTrack(newTrack)
+        // Rejects when the connection is closing (a peer leaving during a device switch).
+        senderForTrack(oldTrackId)?.replaceTrack(newTrack)?.catch { _: dynamic -> }
     }
 
     /**

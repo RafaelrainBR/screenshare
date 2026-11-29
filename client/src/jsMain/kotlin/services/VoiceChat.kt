@@ -146,6 +146,11 @@ private fun monitorAudioLevel(
     onSpeakingChange: (Boolean) -> Unit,
 ) {
     val audioContext = js("new AudioContext()").unsafeCast<dynamic>()
+    // Created before any click (a link that joined on its own): it starts suspended until one.
+    if (audioContext.state == "suspended") {
+        val resume: (dynamic) -> Unit = { audioContext.resume()?.catch { _: dynamic -> } }
+        kotlinx.browser.document.addEventListener("pointerdown", resume, js("({ once: true })"))
+    }
     val source = audioContext.createMediaStreamSource(stream)
     val analyser = audioContext.createAnalyser()
 

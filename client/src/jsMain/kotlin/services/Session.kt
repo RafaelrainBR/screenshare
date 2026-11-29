@@ -32,6 +32,9 @@ class Session(
     private var disconnectedAt: Double? = null
     private var peopleReported = false
 
+    /** Our ids from before a reconnect, still listed until the server's ping timeout drops them. */
+    val staleSocketIds = mutableSetOf<String>()
+
     // Incremented synchronously by every user action. A delayed display picker
     // result is therefore unable to publish a share after stop, room exit, or
     // a newer replacement request.
@@ -178,6 +181,18 @@ class Session(
                 )
             }.onFailure {
                 if (!request() || generation != screenShareGeneration) return@launch
+                // Cancel in the browser's picker is a NotAllowedError too; only the OS refusal says "system".
+                val cancelled =
+                    it is kotlinx.coroutines.CancellationException ||
+                        (
+                            it.asDynamic().name == "NotAllowedError" &&
+                                it.message?.contains("system", ignoreCase = true) != true
+                        )
+                if (cancelled && it !is DesktopCaptureException) {
+                    InterfaceMutations.reopenDesktopShareWizard()
+                    hideAfterLocalShare = false
+                    return@launch
+                }
                 // The OS picker is allowed to be cancelled. Keep the user in the room
                 // with a recovery path instead of leaving a partial share behind.
                 InterfaceMutations.reopenDesktopShareWizard()
@@ -389,6 +404,8 @@ class Session(
             .forEach(cameraSharing::stopRemoteCamera)
         voiceChat.clearRemoteAudio()
         UserListMutations.clearUserMediaSharing()
+        // The server keeps the old socket until its ping times out: that copy of us is not someone else.
+        localSocketId?.let(staleSocketIds::add)
         localSocketId = null
         userList = emptyList()
         UserListMutations.updateUserList(emptyList(), null)
