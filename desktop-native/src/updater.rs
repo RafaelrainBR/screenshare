@@ -12,6 +12,10 @@ use serde::Deserialize;
 /// the first page. Older installs read only `per_page=50`; the Android betas are deleted to protect them.
 const RELEASES: &str = "https://api.github.com/repos/RafaelrainBR/screenshare/releases?per_page=100";
 const MAX_PAGES: usize = 3;
+/// The API allows 60 requests an hour per IP, which users behind the same CGNAT share. github.com's
+/// redirect is not counted there, and "latest" is always the newest native-v* (release-native.yml).
+const LATEST: &str = "https://github.com/RafaelrainBR/screenshare/releases/latest";
+const DOWNLOADS: &str = "https://github.com/RafaelrainBR/screenshare/releases/download";
 /// Given to the new exe so it waits for this process to end before the single-instance check.
 const REPLACES_ARG: &str = "--replaces";
 /// Next to the .app on macOS: the unpacked bundle, then the old one, removed at the next launch.
@@ -86,7 +90,8 @@ fn newest(releases: Vec<GhRelease>, current: Version, package: impl Fn(&str) -> 
 
 fn client() -> Result<reqwest::Client, String> {
     // GitHub's API refuses requests without a User-Agent.
-    reqwest::Client::builder().user_agent("screenshare-native").build().map_err(|error| error.to_string())
+    // A stalled download would keep "Baixando a versão…" until a restart; 10 min fits a slow line.
+    reqwest::Client::builder().user_agent("screenshare-native").connect_timeout(std::time::Duration::from_secs(30)).timeout(std::time::Duration::from_secs(600)).build().map_err(|error| error.to_string())
 }
 
 /// A release newer than this build, if any. Errors (offline, rate limit) just mean "try later".
@@ -108,11 +113,29 @@ pub async fn check() -> Option<Release> {
     };
     match fetch.await {
         Ok(releases) => newest(releases, current, package),
-        Err(error) => {
-            crate::telemetry::warn(&format!("update check failed: {error}"));
-            None
-        }
+        Err(error) => match latest_redirect().await {
+            Ok(release) => newest(vec![release], current, package),
+            Err(fallback) => {
+                crate::telemetry::warn(&format!("update check failed: {error}; latest: {fallback}"));
+                None
+            }
+        },
     }
+}
+
+/// The release releases/latest redirects to, with the asset names release-native.yml always uploads.
+async fn latest_redirect() -> Result<GhRelease, String> {
+    let client = reqwest::Client::builder().user_agent("screenshare-native").timeout(std::time::Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none()).build().map_err(|error| error.to_string())?;
+    let response = client.get(LATEST).send().await.map_err(|error| error.to_string())?;
+    let location = response.headers().get(reqwest::header::LOCATION).and_then(|value| value.to_str().ok()).ok_or_else(|| format!("no redirect ({})", response.status()))?;
+    from_latest_location(location, package).ok_or_else(|| format!("unexpected redirect: {location}"))
+}
+
+fn from_latest_location(location: &str, package: impl Fn(&str) -> String) -> Option<GhRelease> {
+    let tag = location.rsplit_once("/tag/")?.1;
+    let (major, minor, patch) = parse(tag)?;
+    let asset = |name: String| GhAsset { browser_download_url: format!("{DOWNLOADS}/{tag}/{name}"), name };
+    Some(GhRelease { tag_name: tag.into(), html_url: location.into(), draft: false, assets: vec![asset(package(&format!("{major}.{minor}.{patch}"))), asset("SHA256SUMS".into())] })
 }
 
 /// Installed by the setup (its uninstaller sits next to the exe), so the setup can replace it.
@@ -296,6 +319,19 @@ mod tests {
         let mut draft = release("native-v0.2.0", &[]);
         draft.draft = true;
         assert_eq!(super::newest(vec![draft, release("native-v0.1.19", &[])], (0, 1, 17), setup).map(|r| (r.label(), r.package)), Some(("0.1.19".into(), None)));
+    }
+
+    #[test]
+    fn reads_the_release_from_the_latest_redirect() {
+        let setup = |version: &str| format!("Screenshare-native_{version}_x64-setup.exe");
+        let release = from_latest_location("https://github.com/RafaelrainBR/screenshare/releases/tag/native-v1.0.6", setup).unwrap();
+        let newest = newest(vec![release], (1, 0, 5), setup).unwrap();
+        assert_eq!(newest.label(), "1.0.6");
+        let (file, link, sums) = newest.package.unwrap();
+        assert_eq!(link, format!("{DOWNLOADS}/native-v1.0.6/{file}"));
+        assert_eq!(sums, format!("{DOWNLOADS}/native-v1.0.6/SHA256SUMS"));
+        assert!(from_latest_location("https://github.com/RafaelrainBR/screenshare/releases", setup).is_none());
+        assert!(from_latest_location("https://github.com/RafaelrainBR/screenshare/releases/tag/android-v0.1.3", setup).is_none());
     }
 
     #[test]

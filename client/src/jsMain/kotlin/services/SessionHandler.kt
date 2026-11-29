@@ -159,6 +159,8 @@ private fun handleUserDisconnected(
     session: Session,
     packet: Packet.UserDisconnected,
 ) {
+    // Our own socket from before a reconnect timing out: not "<name> saiu da sala".
+    if (session.staleSocketIds.remove(packet.socketId)) return
     RoomSounds.play(RoomSound.LEAVE)
     InterfaceMutations.addMessageToChat(
         message =
@@ -194,10 +196,11 @@ private fun handleUserList(
     session: Session,
     packet: Packet.UserList,
 ) {
-    session.userList = packet.users
-    if (session.localSocketId != null) session.reportPeople(packet.users.size)
-    UserListMutations.updateUserList(packet.users, session.localSocketId)
-    packet.users.filter { it.socketId != session.localSocketId }.forEach { user ->
+    val users = packet.users.filter { it.socketId !in session.staleSocketIds }
+    session.userList = users
+    if (session.localSocketId != null) session.reportPeople(users.size)
+    UserListMutations.updateUserList(users, session.localSocketId)
+    users.filter { it.socketId != session.localSocketId }.forEach { user ->
         if (!session.peerConnections.contains(user.socketId)) {
             session.peerConnections.createPeerConnection(
                 websocketService = session.websocketService,
@@ -209,7 +212,7 @@ private fun handleUserList(
         }
     }
     session.launch {
-        runCatching { DesktopEnvironment.setTrayState("participants", false, packet.users.size) }
+        runCatching { DesktopEnvironment.setTrayState("participants", false, users.size) }
     }
 }
 

@@ -1,4 +1,5 @@
 import decorators.RTCPeerConnectionDecorator
+import kotlinx.browser.document
 import kotlinx.browser.window
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -169,6 +170,10 @@ fun main() {
         ui.Elements.usernameInput.value = savedName
         if (savedName.isNotBlank() && urlRoom.isNotBlank()) {
             ui.Elements.joinButton.click()
+            // Joined without a click (a link opened in a new tab): autoplay may hold the room's sound until one.
+            listOf("pointerdown", "keydown").forEach { type ->
+                document.addEventListener(type, { InterfaceMutations.resumeBlockedMedia() }, js("({ once: true })"))
+            }
         }
     }
 

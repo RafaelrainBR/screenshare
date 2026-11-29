@@ -337,6 +337,8 @@ pub struct Session {
     generation: u64,
     view: SessionView,
     unconfirmed_chat: HashMap<String, Instant>,
+    /// Our ids from before a reconnect: the server lists them until its ping timeout, as a copy of us.
+    pub stale: HashSet<String>,
 }
 
 impl Session {
@@ -350,6 +352,7 @@ impl Session {
             generation: 1,
             view: SessionView::default(),
             unconfirmed_chat: HashMap::new(),
+            stale: HashSet::new(),
         }
     }
 
@@ -486,7 +489,7 @@ impl Session {
                 let users: Vec<_> = packet
                     .users
                     .into_iter()
-                    .filter(|u| u.room_id == self.room)
+                    .filter(|u| u.room_id == self.room && !self.stale.contains(&u.socket_id))
                     .collect();
                 self.view.participants = users
                     .iter()
@@ -814,6 +817,7 @@ async fn run_inner(
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut reconnect = 0;
     let mut ui_generation = 0;
+    let mut stale = HashSet::new();
     loop {
         if Instant::now() >= deadline {
             return Ok(());
@@ -846,6 +850,7 @@ async fn run_inner(
             None => RustEngine::new(config)?,
         };
         let mut session = Session::new(room.to_owned(), name.to_owned());
+        session.stale.clone_from(&stale);
         let handshake_timeout =
             Duration::from_secs(30).min(deadline.saturating_duration_since(Instant::now()));
         let connection = tokio::time::timeout(handshake_timeout, connect_async(endpoint))
@@ -873,13 +878,11 @@ async fn run_inner(
                 continue;
             }
         };
-        socket
-            .send(Message::Text(session.join().to_string().into()))
-            .await
-            .map_err(|e| e.to_string())?;
+        // A socket reset here (a server deploy) or a failed engine command below reconnects like a
+        // dropped socket instead of ending the session for good.
+        let mut failed = socket.send(Message::Text(session.join().to_string().into())).await.err().map(|e| e.to_string());
         let joined_by = Instant::now() + Duration::from_secs(15);
         let mut tick = tokio::time::interval(Duration::from_millis(20));
-        let mut failed = None;
         let mut outgoing = VecDeque::new();
         let mut last_stats = Instant::now();
         let mut last_levels = Instant::now();
@@ -895,7 +898,7 @@ async fn run_inner(
         let mut devices_request = None;
         let mut audio_requests = HashSet::new();
         let mut ice_retries: HashMap<String, (u8, Instant)> = HashMap::new();
-        while Instant::now() < deadline {
+        'live: while failed.is_none() && Instant::now() < deadline {
             tokio::select! {
                 incoming = socket.next() => {
                     match incoming {
@@ -908,7 +911,7 @@ async fn run_inner(
                                         if let Some(tx) = &status { let _ = tx.send(format!("joined as {name}")); }
                                     }
                                     for action in actions {
-                                        engine_action(&mut engine, &mut outgoing, action)?;
+                                        if let Err(error) = engine_action(&mut engine, &mut outgoing, action) { failed = Some(error); break 'live; }
                                     }
                                     if let Some(ui) = &ui {
                                         let mut view = session.view.clone();
@@ -957,8 +960,8 @@ async fn run_inner(
                         while let Ok((generation, control)) = ui.audio.try_recv() {
                             let mut view = ui.view.lock().unwrap();
                             let result = if generation != ui_generation || session.identity().is_none() {
-                                Err("Sessão mudou ou ainda não está conectada.".into())
-                            } else if audio_requests.len() >= 8 {
+                                Err(NOT_CONNECTED.into())
+                            } else if audio_requests.len() >= 8 && !matches!(control, AudioControl::Volume { .. }) {
                                 Err("Aguarde as operações de áudio pendentes.".into())
                             } else {
                                 control.command(&view).and_then(|command| engine.submit_tracked(command))
@@ -968,7 +971,7 @@ async fn run_inner(
                         }
                         while let Ok(generation) = ui.devices.try_recv() {
                             let result = if generation != ui_generation || session.identity().is_none() {
-                                Err("Sessão mudou ou ainda não está conectada.".into())
+                                Err(NOT_CONNECTED.into())
                             } else {
                                 engine.submit(json!({"command":"listCameras"})).and_then(|()| engine.submit_tracked(json!({"command":"listAudioDevices"})))
                             };
@@ -981,7 +984,7 @@ async fn run_inner(
                             let start = options.is_some();
                             let mut view = ui.view.lock().unwrap();
                             let result = if generation != ui_generation || session.identity().is_none() {
-                                Err("Sessão mudou ou ainda não está conectada.".into())
+                                Err(NOT_CONNECTED.into())
                             } else if start && matches!(view.screen_state.as_str(), "pending" | "picking" | "active") {
                                 Err("Compartilhamento já solicitado.".into())
                             } else {
@@ -994,7 +997,7 @@ async fn run_inner(
                             let mut view = ui.view.lock().unwrap();
                             let start = device.is_some();
                             let result = if generation != ui_generation || session.identity().is_none() {
-                                Err("Sessão mudou ou ainda não está conectada.".into())
+                                Err(NOT_CONNECTED.into())
                             } else if start && matches!(view.camera_state.as_str(), "pending" | "active") {
                                 Err("A câmera já está ligada.".into())
                             } else {
@@ -1014,25 +1017,25 @@ async fn run_inner(
                     }
                     // The speaking ring follows 4 reads a second, close to the web's per-frame analyser.
                     if ui.is_some() && session.identity().is_some() && last_levels.elapsed() >= Duration::from_millis(250) {
-                        engine.submit(json!({"command":"getAudioLevels"}))?;
+                        if let Err(error) = engine.submit(json!({"command":"getAudioLevels"})) { failed = Some(error); break 'live; }
                         last_levels = Instant::now();
                     }
                     // "Por que está travando?" only while a screen is on, ours or someone else's.
                     if let Some(ui) = &ui {
                         let sharing = { let view = ui.view.lock().unwrap(); view.screen_state == "active" || !view.screen_sharers.is_empty() };
                         if sharing && session.identity().is_some() && last_quality.elapsed() >= Duration::from_millis(crate::quality::WINDOW_MS) {
-                            engine.submit(json!({"command":"getScreenQuality"}))?;
+                            if let Err(error) = engine.submit(json!({"command":"getScreenQuality"})) { failed = Some(error); break 'live; }
                             last_quality = Instant::now();
                         }
                     }
                     if session.identity().is_some() && last_stats.elapsed() >= Duration::from_secs(5) {
-                        engine.submit(json!({"command":"getStats"}))?;
+                        if let Err(error) = engine.submit(json!({"command":"getStats"})) { failed = Some(error); break 'live; }
                         last_stats = Instant::now();
                     }
                     for (peer, (attempt, due)) in &mut ice_retries {
                         // No give-up: a link down longer than a few tries otherwise stays frozen until someone rejoins.
                         if *due <= Instant::now() && session.peers.contains(peer) {
-                            engine.submit(json!({"command":"restartIce","peerId":peer}))?;
+                            if let Err(error) = engine.submit(json!({"command":"restartIce","peerId":peer})) { failed = Some(error); break 'live; }
                             *due = Instant::now() + Duration::from_secs([1, 2, 4, 8, 15][(*attempt as usize).min(4)]);
                             *attempt = attempt.saturating_add(1);
                         }
@@ -1088,7 +1091,7 @@ async fn run_inner(
                             }
                             if matches!(kind, "completed" | "error") && event.get("requestId").and_then(Value::as_i64).is_some_and(|id| audio_requests.remove(&id)) {
                                 view.audio_pending = audio_requests.len();
-                                if kind == "error" { view.audio_error = Some(event.get("message").and_then(Value::as_str).unwrap_or("Falha na operação de áudio.").into()); }
+                                if kind == "error" { view.audio_error = Some(coded(&event, "Falha na operação de áudio.")); }
                             }
                             if kind == "audioDevices" && devices_request.is_some() {
                                 let parsed = view.audio_devices(&event);
@@ -1106,7 +1109,7 @@ async fn run_inner(
                                 view.cameras = serde_json::from_value(event["devices"].clone()).unwrap_or_default();
                             }
                             if kind == "error" && camera_request.is_some() && event.get("requestId").and_then(Value::as_i64) == camera_request {
-                                view.camera_error = Some(event.get("message").and_then(Value::as_str).unwrap_or("Falha na câmera.").into());
+                                view.camera_error = Some(coded(&event, "Falha na câmera."));
                                 if view.camera_state == "pending" { view.camera_state = "ended".into(); }
                             }
                             if kind == "screenState" {
@@ -1134,7 +1137,7 @@ async fn run_inner(
                                             crate::metrics::send("peer_link", &[("state", "recovered".into()), ("attempts", attempts.to_string())]);
                                         }
                                         if session.peers.contains(peer) {
-                                            engine.submit(json!({"command":"ensurePeer","peerId":peer,"polite":session.identity().is_some_and(|id| id > peer),"initiate":true}))?;
+                                            if let Err(error) = engine.submit(json!({"command":"ensurePeer","peerId":peer,"polite":session.identity().is_some_and(|id| id > peer),"initiate":true})) { failed = Some(error); break 'live; }
                                         }
                                     }
                                     Some("failed") => {
@@ -1166,6 +1169,7 @@ async fn run_inner(
             }
         }
         let _ = socket.close(None).await;
+        stale.extend(session.identity().map(str::to_owned));
         for action in session.invalidate() {
             engine_action(&mut engine, &mut VecDeque::new(), action)?;
         }
@@ -1213,6 +1217,18 @@ fn queue_ui_chat(
 }
 
 /// The engine's error text for the logs: words with digits (addresses, ports, ids) become "#".
+/// Rejected before reaching the engine: the room is still connecting (not a permission problem).
+pub const NOT_CONNECTED: &str = "NOT_CONNECTED: Aguarde a conexão com a sala e tente de novo.";
+
+/// An engine error event as "CODE: message", the form permission::help reads (result_event splits it).
+fn coded(event: &Value, fallback: &str) -> String {
+    let message = event.get("message").and_then(Value::as_str).unwrap_or(fallback);
+    match event.get("code").and_then(Value::as_str).filter(|code| *code != "RTC_ERROR") {
+        Some(code) => format!("{code}: {message}"),
+        None => message.into(),
+    }
+}
+
 fn engine_error_detail(message: &str) -> String {
     let words: Vec<&str> = message.split_whitespace().map(|word| if word.chars().any(|c| c.is_ascii_digit()) { "#" } else { word }).collect();
     words.join(" ").chars().take(120).collect()
@@ -1325,6 +1341,25 @@ mod tests {
         server.abort();
         assert_eq!(result.unwrap(), Ok(()));
         assert_eq!(joins.load(Ordering::Relaxed), 7);
+    }
+
+    #[test]
+    fn our_socket_from_before_a_reconnect_is_not_listed() {
+        let mut s = Session::new("room".into(), "alice".into());
+        s.stale.insert("old".into());
+        s.receive(r#"{"type":"room-joined","rid":"room","sid":"new"}"#, 1).unwrap();
+        let actions = s.receive(r#"{"type":"user-list","rid":"room","users":[{"socketId":"old","username":"alice","roomId":"room"},{"socketId":"new","username":"alice","roomId":"room"},{"socketId":"b","username":"bob","roomId":"room"}]}"#, 1).unwrap();
+        let ids: Vec<_> = s.view.participants.iter().map(|p| p.socket_id.as_str()).collect();
+        assert_eq!(ids, ["new", "b"]);
+        assert!(!format!("{actions:?}").contains("\"old\""));
+    }
+
+    #[test]
+    fn error_events_keep_the_code_permission_help_reads() {
+        let denied = json!({"event":"error","code":"PERMISSION_DENIED","message":"o Windows bloqueou a câmera."});
+        assert_eq!(coded(&denied, "x"), "PERMISSION_DENIED: o Windows bloqueou a câmera.");
+        assert_eq!(coded(&json!({"code":"RTC_ERROR","message":"queue"}), "x"), "queue");
+        assert_eq!(coded(&json!({}), "Falha na câmera."), "Falha na câmera.");
     }
 
     #[test]

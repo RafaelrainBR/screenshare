@@ -12,9 +12,11 @@ import org.w3c.dom.HTMLButtonElement
 import org.w3c.dom.HTMLDivElement
 import org.w3c.dom.HTMLElement
 import org.w3c.dom.HTMLInputElement
+import org.w3c.dom.HTMLMediaElement
 import org.w3c.dom.HTMLOptionElement
 import org.w3c.dom.HTMLParagraphElement
 import org.w3c.dom.HTMLVideoElement
+import org.w3c.dom.asList
 import org.w3c.dom.mediacapture.MediaStream
 import org.w3c.dom.url.URL
 import platform.DesktopCaptureBridge
@@ -811,6 +813,14 @@ object InterfaceMutations {
         if (focusedTileId == tileId) focusedTileId = null
         val tile = document.getElementById("camera-tile-$tileId") as? HTMLElement
         if (tile != null) leaveTile(tile) else reflowScreens()
+    }
+
+    /** Media autoplay held back for lack of a click: play it now, inside the user's gesture. */
+    fun resumeBlockedMedia() {
+        document.querySelectorAll("audio, video").asList().forEach { node ->
+            val media = node.unsafeCast<HTMLMediaElement>()
+            if (media.paused && media.isConnected) media.play().catch { }
+        }
     }
 
     fun addAudioElementForUser(
