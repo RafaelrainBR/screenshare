@@ -78,7 +78,11 @@ const PROTOCOL_KEY: &str = r"Software\Classes\screenshare";
 /// shortcut: macOS has none yet; it needs CFBundleURLTypes in the bundle and an Apple Event handler.
 #[cfg(windows)]
 pub fn register_link_protocol() {
-    use windows::{Win32::System::Registry::RegSetKeyValueW, core::HSTRING};
+    use windows::{Win32::System::Registry::{RegDeleteKeyW, RegSetKeyValueW}, core::HSTRING};
+    // The flat, childless keys up to 1.0.9 wrote straight under HKCU; only ours bear these names.
+    for stray in [w!("SoftwareClassesscreenshare"), w!("SoftwareClassesscreenshareshellopencommand")] {
+        let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, stray) };
+    }
     let Ok(exe) = std::env::current_exe() else { return };
     let command = format!("\"{}\" \"%1\"", exe.display());
     let root = PROTOCOL_KEY;
