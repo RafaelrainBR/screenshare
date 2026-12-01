@@ -123,6 +123,36 @@ fn rescan(manager: &AudioSessionManager, sources: &mut Vec<Source>, failed: &mut
     }
 }
 
+/// What "the computer's sound" picks up now.
+#[derive(Debug, Default, PartialEq)]
+pub struct SourcesSummary {
+    pub captured: usize,
+    pub call_apps_excluded: usize,
+    pub browsers_captured: usize,
+    /// Captured apps that also use the microphone: a call app the list does not know, most likely.
+    pub mic_apps_captured: usize,
+}
+
+pub fn sources_summary() -> Option<SourcesSummary> {
+    let _ = wasapi::initialize_mta();
+    let manager = |direction| {
+        DeviceEnumerator::new()
+            .and_then(|enumerator| enumerator.get_default_device(&direction))
+            .and_then(|device| device.get_iaudiosessionmanager())
+    };
+    let render = manager(Direction::Render).ok()?;
+    let processes = process::process_list().ok()?;
+    let sessions = session_pids(&render);
+    let targets = process::capture_targets(&sessions, &processes, std::process::id());
+    let microphone: Vec<u32> = manager(Direction::Capture).map(|capture| session_pids(&capture)).unwrap_or_default();
+    Some(SourcesSummary {
+        captured: targets.len(),
+        call_apps_excluded: sessions.iter().filter(|&&pid| process::is_call_app(pid, &processes)).count(),
+        browsers_captured: targets.iter().filter(|&&pid| process::is_browser(pid, &processes)).count(),
+        mic_apps_captured: targets.iter().filter(|&&target| microphone.iter().any(|&pid| process::in_tree(pid, target, &processes))).count(),
+    })
+}
+
 /// The computer's sound without call apps or Screenshare itself, mixed from one loopback per
 /// app and paced by the wall clock: silence keeps flowing while nothing plays.
 pub fn capture_loop<F>(running: Arc<AtomicBool>, mut on_chunk: F) -> Result<(), String>

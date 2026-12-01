@@ -66,6 +66,17 @@ impl Capture {
             (ScreenAudioMode::Computer, _) => {
                 loopback::preflight_default_render_device()
                     .map_err(|_| "CAPTURE_ERROR: nenhuma saída de áudio padrão.".to_owned())?;
+                // share_audio_sources: whether a call app was left out, or a browser (a call in a tab) went in.
+                thread::spawn(|| {
+                    if let Some(summary) = loopback::sources_summary() {
+                        crate::metrics::send_values("share_audio_sources", &[
+                            ("captured", summary.captured.into()),
+                            ("call_apps_excluded", summary.call_apps_excluded.into()),
+                            ("browsers_captured", summary.browsers_captured.into()),
+                            ("mic_apps_captured", summary.mic_apps_captured.into()),
+                        ]);
+                    }
+                });
                 Some(AudioRoute::Computer)
             }
         };

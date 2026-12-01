@@ -23,6 +23,33 @@ const EXCLUDED_APPS: &[&str] = &[
     "discordptb.exe",
     "discordcanary.exe",
     "discorddevelopment.exe",
+    // Discord clients people run instead of the official one (names with "cord" are matched too).
+    "vesktop.exe",
+    "equibop.exe",
+    "dorion.exe",
+    "dissent.exe",
+    "abaddon.exe",
+    "discordmessenger.exe",
+    "lightcord.exe",
+    // Other voice and meeting apps.
+    "revolt.exe",
+    "teamspeak.exe",
+    "ventrilo.exe",
+    "viber.exe",
+    "line.exe",
+    "kakaotalk.exe",
+    "wechat.exe",
+    "weixin.exe",
+    "qq.exe",
+    "messenger.exe",
+    "lync.exe",
+    "ciscocollabhost.exe",
+    "webexmta.exe",
+    "g2mcomm.exe",
+    "jitsi meet.exe",
+    "kook.exe",
+    "yy.exe",
+    "root.exe",
     "ms-teams.exe",
     "teams.exe",
     "zoom.exe",
@@ -63,11 +90,16 @@ fn lineage(pid: u32, processes: &[(u32, u32, String)]) -> impl Iterator<Item = &
     .take(64)
 }
 
+/// A call app by name: the list, or a Discord client by its usual names (Legcord, WebCord, Disgord…).
+fn is_call_name(name: &str) -> bool {
+    EXCLUDED_APPS.contains(&name) || name.contains("discord") || (name.ends_with("cord.exe") && !name.ends_with("record.exe")) || name.ends_with("gord.exe")
+}
+
 fn is_excluded(pid: u32, processes: &[(u32, u32, String)], own_pid: u32) -> bool {
     for (pid, _, name) in lineage(pid, processes) {
         let name = name.to_ascii_lowercase();
         // Our own tree plays the call and the other screens (WebView2 runs as our child).
-        if *pid == own_pid || name.starts_with("screenshare") || EXCLUDED_APPS.contains(&name.as_str()) {
+        if *pid == own_pid || name.starts_with("screenshare") || is_call_name(&name) {
             return true;
         }
         if BROWSERS.contains(&name.as_str()) {
@@ -75,6 +107,24 @@ fn is_excluded(pid: u32, processes: &[(u32, u32, String)], own_pid: u32) -> bool
         }
     }
     false
+}
+
+/// A call or chat app (or one of its children) whose sound the share leaves out.
+pub fn is_call_app(pid: u32, processes: &[(u32, u32, String)]) -> bool {
+    lineage(pid, processes).any(|(_, _, name)| {
+        let name = name.to_ascii_lowercase();
+        name != "desktop-native.exe" && is_call_name(&name)
+    })
+}
+
+/// Whether `pid` runs inside the tree rooted at `root`.
+pub fn in_tree(pid: u32, root: u32, processes: &[(u32, u32, String)]) -> bool {
+    lineage(pid, processes).any(|(id, _, _)| *id == root)
+}
+
+/// A browser's own process: a call in a tab is shared with the browser's sound.
+pub fn is_browser(pid: u32, processes: &[(u32, u32, String)]) -> bool {
+    processes.iter().any(|(id, _, name)| *id == pid && BROWSERS.contains(&name.to_ascii_lowercase().as_str()))
 }
 
 /// The process trees to capture for "the computer's sound": every audio session owner that
@@ -288,4 +338,14 @@ mod tests {
             .is_ok()
         );
     }
+    #[test]
+    fn discord_clients_and_their_children_are_call_apps_and_browsers_are_told_apart() {
+        let list = vec![(1, 0, "Vesktop.exe".to_owned()), (2, 1, "Vesktop.exe".to_owned()), (3, 0, "chrome.exe".to_owned()), (4, 0, "desktop-native.exe".to_owned()), (5, 0, "Disgord.exe".to_owned()), (6, 0, "Legcord.exe".to_owned())];
+        assert!(is_call_app(2, &list) && is_call_app(5, &list) && is_call_app(6, &list));
+        assert!(in_tree(2, 1, &list) && !in_tree(1, 2, &list));
+        assert!(!is_call_app(3, &list) && !is_call_app(4, &list));
+        assert!(is_browser(3, &list) && !is_browser(1, &list));
+        assert_eq!(capture_targets(&[2, 3], &list, 99), vec![3]);
+    }
+
 }
