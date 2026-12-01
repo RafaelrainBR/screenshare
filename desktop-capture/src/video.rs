@@ -52,6 +52,9 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow};
 
+// WebRTC may scale a frame down several times before encoding; below this it can reach 0 px.
+const MIN_FRAME_SIDE: u32 = 64;
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn PrintWindow(hwnd: HWND, hdc_blt: HDC, flags: u32) -> BOOL;
@@ -145,6 +148,10 @@ pub fn capture_video_loop(
         let Some((width, height, data)) = grabbed else {
             continue;
         };
+        // WebRTC aborts the process when its downscale of a tiny frame (a minimized window) reaches 0 px.
+        if width < MIN_FRAME_SIDE || height < MIN_FRAME_SIDE {
+            continue;
+        }
         let frame = Frame {
             width,
             height,
