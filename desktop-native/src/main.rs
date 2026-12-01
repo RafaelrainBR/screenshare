@@ -1403,6 +1403,8 @@ struct Quality {
     reported: std::collections::BTreeSet<(TileKey, quality::Problem)>,
     /// The encoder our screen last went out on (outbound-rtp encoderImplementation), for share_ended.
     encoder: Option<String>,
+    /// media_health and stall logs from the same reads.
+    health: desktop_native::health::Health,
 }
 
 impl Quality {
@@ -1432,9 +1434,39 @@ impl Quality {
             }
         }
         self.receives = receives;
+        self.observe_health(view, surface, peers);
         self.signals.retain(|key, _| measured.contains_key(key));
         for (key, problem) in measured {
             self.signals.entry(key).or_default().update(problem);
+        }
+    }
+
+    /// Our screen to each viewer and every remote screen we watch, as health readings.
+    fn observe_health(&mut self, view: &SessionView, surface: &desktop_native::VideoFrames, peers: &serde_json::Map<String, serde_json::Value>) {
+        use desktop_native::health::{Reading, Side};
+        let Some(own) = view.local_socket_id.as_deref() else { return };
+        let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0);
+        let mut readings = Vec::new();
+        for (peer, value) in peers {
+            let link = value.get("link").unwrap_or(&serde_json::Value::Null);
+            if view.screen_state == "active" {
+                if let Some(reading) = value.get("send").filter(|send| !send.is_null()).and_then(|send| Reading::parse(Side::Send, send, link, at_ms)) {
+                    readings.push((peer.clone(), Side::Send, "screen".to_owned(), reading));
+                }
+            }
+            for inbound in value.get("receive").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                let Some(track) = inbound.get("track").and_then(serde_json::Value::as_str) else { continue };
+                if surface.kind(peer, track, view.screen_sharers.contains(peer), view.camera_sharers.contains(peer)) != Some(false) {
+                    continue;
+                }
+                if let Some(reading) = Reading::parse(Side::Receive, inbound, link, at_ms) {
+                    readings.push((peer.clone(), Side::Receive, track.to_owned(), reading));
+                }
+            }
+        }
+        let viewers = readings.iter().filter(|(_, side, ..)| *side == Side::Send).count();
+        for log in self.health.observe(own, readings, viewers) {
+            log.send();
         }
     }
 

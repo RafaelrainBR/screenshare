@@ -85,6 +85,18 @@ fun metric(
     runCatching { Sentry.logger.info(name, fields) }
 }
 
+/** As [metric], with numbers kept as numbers so Sentry can average and chart them (media_health, stall). */
+fun metricValues(
+    name: String,
+    attributes: List<Pair<String, Any>>,
+) {
+    if (!Telemetry.enabled || !usageMetricsOn()) return
+    val fields: dynamic = js("({})")
+    fields.platform = "web"
+    attributes.forEach { (key, value) -> fields[key] = value }
+    runCatching { Sentry.logger.info(name, fields) }
+}
+
 /** Buckets, not exact values: they answer the questions without making anyone recognizable. */
 fun peopleBucket(count: Int): String =
     when {

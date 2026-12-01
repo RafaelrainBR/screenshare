@@ -166,6 +166,13 @@ pub fn samples(stats: &[RtcStats], screen_track: &str) -> Value {
                 "cpu": durations.get("cpu").copied().unwrap_or(0.0),
                 "bandwidth": durations.get("bandwidth").copied().unwrap_or(0.0),
                 "encoder": out.outbound.encoder_implementation,
+                "framesEncoded": out.outbound.frames_encoded,
+                "bytesSent": out.sent.bytes_sent,
+                "width": out.outbound.frame_width,
+                "height": out.outbound.frame_height,
+                "encodeTime": out.outbound.total_encode_time,
+                "nack": out.outbound.nack_count,
+                "pli": out.outbound.pli_count,
             }))
         }
         _ => None,
@@ -179,11 +186,37 @@ pub fn samples(stats: &[RtcStats], screen_track: &str) -> Value {
                 "packetsLost": inbound.received.packets_lost,
                 "framesDecoded": inbound.inbound.frames_decoded,
                 "framesDropped": inbound.inbound.frames_dropped,
+                "bytesReceived": inbound.inbound.bytes_received,
+                "freezeCount": inbound.inbound.freeze_count,
+                "freezeDuration": inbound.inbound.total_freeze_duration,
+                "jitter": inbound.received.jitter,
+                "width": inbound.inbound.frame_width,
+                "height": inbound.inbound.frame_height,
+                "decodeTime": inbound.inbound.total_decode_time,
+                "nack": inbound.inbound.nack_count,
+                "pli": inbound.inbound.pli_count,
+                "decoder": inbound.inbound.decoder_implementation,
             })),
             _ => None,
         })
         .collect();
-    json!({ "send": send, "receive": receive })
+    json!({ "send": send, "receive": receive, "link": link(stats) })
+}
+
+/// The selected candidate pair: round trip, the bandwidth estimate and whether it goes through TURN.
+fn link(stats: &[RtcStats]) -> Value {
+    let selected = stats.iter().find_map(|stat| match stat {
+        RtcStats::Transport(transport) if !transport.transport.selected_candidate_pair_id.is_empty() => Some(transport.transport.selected_candidate_pair_id.clone()),
+        _ => None,
+    });
+    let pair = stats.iter().find_map(|stat| match stat {
+        RtcStats::CandidatePair(pair) if Some(&pair.rtc.id) == selected.as_ref() => Some(&pair.candidate_pair),
+        _ => None,
+    });
+    let Some(pair) = pair else { return Value::Null };
+    let relay = stats.iter().any(|stat| matches!(stat, RtcStats::LocalCandidate(local)
+        if local.rtc.id == pair.local_candidate_id && local.local_candidate.candidate_type == Some(libwebrtc::stats::IceCandidateType::Relay)));
+    json!({ "rtt": pair.current_round_trip_time, "available": pair.available_outgoing_bitrate, "route": if relay { "relay" } else { "direct" } })
 }
 
 pub fn send_sample(value: &Value, at_ms: f64) -> Option<SendSample> {

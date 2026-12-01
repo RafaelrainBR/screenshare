@@ -36,6 +36,7 @@ pub use render::{VideoFrameSnapshot, VideoFrames, VideoSurface};
 pub const LOCAL_SCREEN: &str = "local:screen";
 pub const LOCAL_CAMERA: &str = "local:camera";
 pub mod metrics;
+pub mod health;
 pub mod quality;
 pub mod session;
 pub mod share;
@@ -62,7 +63,7 @@ use libwebrtc::{
 #[cfg(not(feature = "synthetic-test"))]
 use render::Renderer;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
 #[cfg(feature = "synthetic-test")]
@@ -1442,11 +1443,20 @@ fn run_worker(
                     Command::GetScreenQuality => {
                         let targets: Vec<_> = peers.iter().map(|(peer_id, peer)| (peer_id.clone(), peer.clone())).collect();
                         let output = output.clone();
+                        // Frames our capture delivered: a capture that stalls shows apart from an encoder that does.
+                        #[cfg(not(feature = "synthetic-test"))]
+                        let captured = screen.as_ref().map(|screen| screen.frames());
+                        #[cfg(feature = "synthetic-test")]
+                        let captured: Option<u64> = None;
                         runtime.spawn(async move {
                             let mut samples = serde_json::Map::new();
                             for (peer_id, peer) in targets {
                                 let stats = peer.get_stats().await.unwrap_or_default();
-                                samples.insert(peer_id, quality::samples(&stats, "screen"));
+                                let mut sample = quality::samples(&stats, "screen");
+                                if let (Some(send), Some(captured)) = (sample.get_mut("send").and_then(Value::as_object_mut), captured) {
+                                    send.insert("captured".into(), captured.into());
+                                }
+                                samples.insert(peer_id, sample);
                             }
                             event(&output, json!({ "event": "screenQuality", "peers": samples }));
                         });
