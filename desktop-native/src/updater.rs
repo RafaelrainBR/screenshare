@@ -62,7 +62,19 @@ fn parse(tag: &str) -> Option<Version> {
 
 /// The tag this build was released as (release-native.yml passes it as SENTRY_RELEASE); local builds have none and never update.
 pub fn current() -> Option<Version> {
-    parse(option_env!("SENTRY_RELEASE")?)
+    running(option_env!("SENTRY_RELEASE")?)
+}
+
+/// A pre-release build (native-v2.0.0-rc.1) counts as just below its version, so 2.0.0 itself
+/// updates it and no older release does.
+fn running(tag: &str) -> Option<Version> {
+    let Some((release, _)) = tag.strip_prefix("native-v")?.split_once('-') else { return parse(tag) };
+    let (major, minor, patch) = parse(&format!("native-v{release}"))?;
+    Some(match (minor, patch) {
+        (0, 0) => (major.checked_sub(1)?, u64::MAX, u64::MAX),
+        (_, 0) => (major, minor - 1, u64::MAX),
+        _ => (major, minor, patch - 1),
+    })
 }
 
 /// The release asset this copy of the app updates from (release-native.yml names them).
@@ -319,6 +331,19 @@ mod tests {
         let mut draft = release("native-v0.2.0", &[]);
         draft.draft = true;
         assert_eq!(super::newest(vec![draft, release("native-v0.1.19", &[])], (0, 1, 17), setup).map(|r| (r.label(), r.package)), Some(("0.1.19".into(), None)));
+    }
+
+    #[test]
+    fn a_release_candidate_takes_only_its_final_release() {
+        assert_eq!(running("native-v1.0.9"), Some((1, 0, 9)));
+        assert_eq!(running("native-v2.0.0-rc.1"), Some((1, u64::MAX, u64::MAX)));
+        assert_eq!(running("native-v2.1.0-rc.2"), Some((2, 0, u64::MAX)));
+        assert_eq!(running("native-v2.0.3-rc.1"), Some((2, 0, 2)));
+        assert_eq!(running("native-v0.0.0-rc.1"), None);
+        let setup = |version: &str| format!("Screenshare-native_{version}_x64-setup.exe");
+        let rc = running("native-v2.0.0-rc.1").unwrap();
+        assert_eq!(newest(vec![release("native-v1.0.12", &[])], rc, setup), None);
+        assert_eq!(newest(vec![release("native-v2.0.0", &[])], rc, setup).unwrap().label(), "2.0.0");
     }
 
     #[test]
