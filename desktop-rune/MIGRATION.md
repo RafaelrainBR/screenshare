@@ -5,11 +5,11 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
 
 ## Progresso
 
-- [~] 1. Avaliação do texto (PORTÃO 1)
+- [x] 1. Avaliação do texto (PORTÃO 1)
   - [x] Snapshots headless dos 10 modos de `FontSmoothing`, sala e entrada, a 1266×753 e escala 1.
   - [x] Página de comparação: https://claude.ai/artifact/HNrh9SVBX8AuTHPpR7dvTR
   - [x] `.exe` release do protótipo (barra que troca o modo ao vivo).
-  - [ ] Escolha do usuário. Até lá: `DirectWrite`, definido só em `smoothing()` (`src/main.rs`).
+  - [x] Escolha do usuário (01/12/2026): **`DirectWrite`**, definido só em `smoothing()` (`src/main.rs`).
 - [ ] 2. Medição de viabilidade
   - [ ] CPU desenhando vídeo 1080p60 recebido (iced × Rune, mesmo vídeo sintético)
   - [ ] Tamanho do executável release (limite: iced + 10 MB)
@@ -32,8 +32,7 @@ sintético 1080p60 nos dois.
 
 ## Problemas abertos
 
-- Texto claro em fundo escuro sai mais encorpado que no iced nos modos com gama do Chrome.
-  Não é a face SemiBold (0 pixels de diferença sem ela). Decide no PORTÃO 1.
+- (nenhum)
 
 ## Lições
 
