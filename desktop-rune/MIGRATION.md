@@ -14,7 +14,17 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
   - [x] CPU desenhando vídeo 1080p60 recebido (iced × Rune, mesmo vídeo sintético)
   - [x] Tamanho do executável release (limite: iced + 10 MB)
   - [x] Windows 10 sem GPU dedicada (WARP / renderizador de software)
-  - [ ] Bandeja, `screenshare://`, instância única, autostart, updater
+  - [x] Bandeja, `screenshare://`, instância única, autostart, updater (01/12, numa área de
+    trabalho escondida, `APPDATA` numa pasta temporária, registro restaurado após cada teste):
+    - link `screenshare://?roomId=…` abre o app e entra numa sala real do servidor de produção;
+    - segunda instância com outro link sai com código 0, a primeira mostra "Saia da sala para
+      entrar em …";
+    - o protocolo é registrado em `HKCU\Software\Classes\screenshare` (achado: o iced registrava
+      num caminho sem as barras desde o `411aee4`; corrigido em `startup.rs`, `feb0313`);
+    - `--autostart` com autostart ligado reentra na sala salva só na bandeja; sem sala, mostra a
+      janela, como o iced;
+    - com `SENTRY_RELEASE=native-v1.0.0` o updater acha a 1.0.9 e, com a janela aberta, só avisa;
+    - a bandeja instala (`has_tray`). Os cliques nela não foram testados (exigiriam a tela).
 - [x] 3. Casca do app (janela, estado, motor, tick, bandeja, protocolo, updater; entrar numa sala real)
   - [x] Motor como dependência: `desktop-native` com `default-features = false` (o iced virou a
     feature padrão `iced`, exigida só pelo binário do iced). Sem iced no `Cargo.lock` do Rune.
@@ -23,7 +33,7 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
     `screenshare://`, updater, telemetria, autostart) reaproveitando os módulos do iced por `#[path]`.
   - [x] `src/window.rs`: moldura, sempre no topo, botão na barra de tarefas e posição do painel
     por Win32 na nossa janela (o Rune não muda isso em tempo de execução).
-  - [ ] Entrar numa sala real com o servidor (só testado headless com dados falsos)
+  - [x] Entrar numa sala real com o servidor (link, área escondida; ver passo 2)
 - [x] 4. Telas: join, room + dock, video, wizard, panel + profile, permission, feedback, motion
   - 14 cenas headless (`--scene`): join, room, room-video, dock-share-menu, dock-output,
     peer-menu, wizard, wizard-advanced, permission, leave-confirm, feedback, panel, floating, notice.
@@ -32,8 +42,8 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
 
 ## Próximo passo
 
-Medições do PORTÃO 2: tamanho do release com o motor, CPU com vídeo 1080p60, WARP, e
-bandeja/protocolo/instância única/updater; depois a página iced × Rune de todas as telas.
+Página do PORTÃO 2: snapshots do iced (modo de cena local, `window::screenshot` numa área de
+trabalho escondida) ao lado dos do Rune, para as 14 cenas.
 
 ## Números
 
@@ -92,3 +102,8 @@ máquina varia muito entre rodadas: compare só rodadas alternadas.
   na lista (só features do próprio `rune`).
 - Forçar o WARP: `WGPU_ADAPTER_NAME="Microsoft Basic Render Driver"`. `RUNE_GPU_LOG=1` imprime o
   adaptador escolhido (headless, no stderr).
+- Testes da casca sem tocar a instalação do usuário: `APPDATA` numa pasta temporária, o evento de
+  instância única com outro nome (patch local em `startup.rs`, fora do commit), e o registro
+  (protocolo, `Run`) lido antes e restaurado depois de cada teste.
+- O updater de build local não verifica nada: só com `SENTRY_RELEASE=native-vX.Y.Z` na compilação.
+  Com versão antiga e janela oculta ou `--autostart`, ele instala sozinho: nunca teste assim.
