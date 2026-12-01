@@ -39,13 +39,28 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
     peer-menu, wizard, wizard-advanced, permission, leave-confirm, feedback, panel, floating, notice.
   - 5 testes de interação no `Runtime` headless (entrar, microfone, menu do share, fonte, trilho).
 - [x] 5. Paridade: snapshots lado a lado, diferenças corrigidas
-- [ ] 6. Troca (PORTÃO 2)
+- [ ] 6. Troca (PORTÃO 2, aprovado em 01/12/2026 como RC fechado)
+  - [ ] `native-v2.0.0-rc.1`: pré-release só para Windows, instalada à mão por quem quiser testar.
+  - [ ] Uma semana de uso, acompanhando no Sentry (`screenshare-native`, release `native-v2.0.0-rc.*`).
+  - [ ] `native-v2.0.0` a partir desta branch, que o updater entrega a todos.
+
+## Branches e releases
+
+- `rune` sai do `master` e carrega o Rune até a 2.0. O `master` segue com o iced (1.0.x).
+- Correção que serve aos dois vai primeiro ao `master` (PR) e depois entra aqui com
+  `git merge origin/master`. Correção só do Rune entra direto aqui.
+- A tag é criada nesta branch. O `release-native.yml` builda o `desktop-rune` quando a tag tem
+  essa pasta (só Windows; sem build de macOS).
+- Uma tag com sufixo (`-rc.N`) vira pré-release. O updater nunca a oferece. Quem instala o RC
+  conta como logo abaixo da versão final (`updater::running`) e recebe a 2.0.0 sozinho.
+- Para voltar atrás depois da 2.0: publicar uma 2.0.1 a partir do `master` (iced).
+- macOS continua no iced. Antes da 2.0 final, decidir o que a tag 2.0.0 entrega no Mac: hoje
+  ela não tem asset de macOS, e o updater do Mac só mostraria a página do release.
 
 ## Próximo passo
 
-Esperando a resposta do PORTÃO 2. Página com critérios e as 14 cenas iced × Rune:
-https://claude.ai/artifact/LU9E2gBdPyYzjadU4hRhbz (snapshots do iced feitos no modo de cena
-local, com `window::screenshot` numa área de trabalho escondida).
+Publicar a `native-v2.0.0-rc.1` e acompanhar no Sentry. Página do PORTÃO 2:
+https://claude.ai/artifact/LU9E2gBdPyYzjadU4hRhbz
 
 ## Números
 
