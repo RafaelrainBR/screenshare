@@ -85,7 +85,6 @@ const MAX_COMMAND: usize = 256 * 1024;
 const MAX_SDP: usize = 128 * 1024;
 const MAX_CANDIDATE: usize = 8 * 1024;
 const MAX_PEER_ID: usize = 128;
-const MAX_PEERS: usize = 4;
 const QUEUE_CAPACITY: usize = 256;
 
 #[derive(Deserialize)]
@@ -1143,8 +1142,6 @@ fn run_worker(
                         let created = !peers.contains_key(&peer_id);
                         let ensured = if peers.contains_key(&peer_id) {
                             Ok(())
-                        } else if peers.len() >= MAX_PEERS {
-                            Err("participant limit reached".into())
                         } else {
                             factory
                                 .create_peer_connection(config.clone())
