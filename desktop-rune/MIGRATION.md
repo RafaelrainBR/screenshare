@@ -38,12 +38,14 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
   - 14 cenas headless (`--scene`): join, room, room-video, dock-share-menu, dock-output,
     peer-menu, wizard, wizard-advanced, permission, leave-confirm, feedback, panel, floating, notice.
   - 5 testes de interação no `Runtime` headless (entrar, microfone, menu do share, fonte, trilho).
-- [ ] 5. Paridade e troca (PORTÃO 2)
+- [x] 5. Paridade: snapshots lado a lado, diferenças corrigidas
+- [ ] 6. Troca (PORTÃO 2)
 
 ## Próximo passo
 
-Página do PORTÃO 2: snapshots do iced (modo de cena local, `window::screenshot` numa área de
-trabalho escondida) ao lado dos do Rune, para as 14 cenas.
+Esperando a resposta do PORTÃO 2. Página com critérios e as 14 cenas iced × Rune:
+https://claude.ai/artifact/LU9E2gBdPyYzjadU4hRhbz (snapshots do iced feitos no modo de cena
+local, com `window::screenshot` numa área de trabalho escondida).
 
 ## Números
 
