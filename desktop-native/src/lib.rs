@@ -1282,7 +1282,8 @@ fn run_worker(
                             if peer.signaling_state()
                                 != libwebrtc::peer_connection::SignalingState::Stable
                             {
-                                return Err("RTC_ERROR: negotiation in progress".into());
+                                // The ICE retry in session.rs comes back on its next tick; this negotiation may fix it anyway.
+                                return Ok(());
                             }
                             peer.restart_ice();
                             local_description(&runtime, peer, &peer_id, false, &output)
