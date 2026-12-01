@@ -228,6 +228,8 @@ pub type TileKey = (String, bool);
 #[derive(Default)]
 pub struct Tile {
     pub surface: rune::NativeSurface,
+    /// The video on a machine without a hardware GPU (ui::video::software_gpu).
+    pub pixels: rune::Pixels,
     pub has_frame: bool,
     pub version: u64,
     /// When the first frame arrived: it fades in over the tile.
@@ -517,7 +519,7 @@ pub fn sample_video(app: &mut App) {
     let frame = desktop_native::VideoFrameSnapshot { width, height, y, u: vec![150; chroma], v: vec![110; chroma], peer_id: "b".into(), track_id: "t".into() };
     let tile = app.tiles.entry(key.clone()).or_default();
     tile.has_frame = true;
-    ui::video::push(&tile.surface, &frame, 1);
+    ui::video::push(tile, &frame, 1);
     app.video_order = vec![key];
 }
 
@@ -1430,7 +1432,7 @@ pub fn take_frames(app: &mut App) -> bool {
         first |= !tile.has_frame;
         tile.has_frame = true;
         tile.version = app.sent;
-        ui::video::push(&tile.surface, &snapshot, tile.version);
+        ui::video::push(tile, &snapshot, tile.version);
     }
     first
 }

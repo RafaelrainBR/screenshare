@@ -286,7 +286,9 @@ fn video_content(app: &App, key: &TileKey, waiting: String) -> El {
             // The first frame fades in over the tile, the last one out before the tile goes.
             let entering = tile.shown_at.map_or(1.0, |at| motion::progress(at, motion::ENTER));
             let leaving = tile.leaving_since.map_or(0.0, |at| motion::progress(at, motion::LEAVE));
-            el().w_full().h_full().native_surface(&tile.surface, SurfaceFit::Fit).opacity(entering.min(1.0 - leaving))
+            let video = el().w_full().h_full();
+            let video = if super::video::software_gpu() { video.pixels_fit(&tile.pixels, SurfaceFit::Fit) } else { video.native_surface(&tile.surface, SurfaceFit::Fit) };
+            video.opacity(entering.min(1.0 - leaving))
         }
         None => el().w_full().h_full().center().child(label(waiting, 12.0, theme::DIM())),
     }

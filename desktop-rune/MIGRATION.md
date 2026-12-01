@@ -13,7 +13,7 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
 - [ ] 2. Medição de viabilidade
   - [x] CPU desenhando vídeo 1080p60 recebido (iced × Rune, mesmo vídeo sintético)
   - [x] Tamanho do executável release (limite: iced + 10 MB)
-  - [ ] Windows 10 sem GPU dedicada (WARP / renderizador de software)
+  - [x] Windows 10 sem GPU dedicada (WARP / renderizador de software)
   - [ ] Bandeja, `screenshare://`, instância única, autostart, updater
 - [x] 3. Casca do app (janela, estado, motor, tick, bandeja, protocolo, updater; entrar numa sala real)
   - [x] Motor como dependência: `desktop-native` com `default-features = false` (o iced virou a
@@ -45,6 +45,7 @@ bandeja/protocolo/instância única/updater; depois a página iced × Rune de to
 | CPU, sala com vídeo 1080p60 recebido (média de 3 rodadas alternadas) | ~12,2 % | ~9,9 % | % de um núcleo; os dois a ~60 quadros/s |
 | Custo por quadro do Rune (update + encode) | — | 0,65 + 0,65 ms | era 2,1 + 1,5 ms com o tick a 60 Hz |
 | Conversão I420 → NV12 1080p (CPU) | — | 0,49 ms | `nv12_cost_1080p`, teste ignorado |
+| WARP, vídeo 1080p60 recebido (janela real, área escondida) | — | ~12 quadros/s | tudo em software; `WGPU_ADAPTER_NAME="Microsoft Basic Render Driver"` |
 
 Como medir (local, fora do commit): os dois apps num modo `SS_BENCH` que abre a sala de exemplo e
 injeta um I420 1920×1080 a 60 Hz em `surface.latest`, lançados numa área de trabalho Win32
@@ -54,7 +55,10 @@ máquina varia muito entre rodadas: compare só rodadas alternadas.
 
 ## Problemas abertos
 
-- (nenhum)
+- No WARP, o `NativeSurface` do Rune perde o device GPU ao desenhar qualquer vídeo (NV12 ou BGRA;
+  com ou sem DXBC). Contorno no app: sem GPU de hardware (DXGI), o vídeo vai por `Pixels` com
+  I420→RGBA na CPU, pela metade da resolução acima de 1280 px (`ui/video.rs`). Vale reportar ao
+  Rune; um GPU de hardware que o Rune abandona após perdas repetidas ainda usa o `NativeSurface`.
 
 ## Lições
 
@@ -86,3 +90,5 @@ máquina varia muito entre rodadas: compare só rodadas alternadas.
   tile); o `Tick` completo fica a 10 Hz, ou 60 Hz só enquanto há animação.
 - `rune` com `default-features = false` e as features de volta uma a uma; nada de `rune-x/feat`
   na lista (só features do próprio `rune`).
+- Forçar o WARP: `WGPU_ADAPTER_NAME="Microsoft Basic Render Driver"`. `RUNE_GPU_LOG=1` imprime o
+  adaptador escolhido (headless, no stderr).
