@@ -1,0 +1,27 @@
+[package]
+name = "desktop-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Prototype of the desktop UI in Rune: the join screen and the room's chat column, to compare
+# text rendering with iced before migrating. Its own workspace, so Rune's patches apply.
+[workspace]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+resvg = "0.45.1"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+
+[profile.release]
+debug = false
