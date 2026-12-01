@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
 resvg = "0.45.1"
+# The engine (session, capture, WebRTC) without the iced app.
+desktop-native = { path = "../desktop-native", default-features = false }
 
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
