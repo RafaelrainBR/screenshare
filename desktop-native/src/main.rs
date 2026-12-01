@@ -1345,12 +1345,19 @@ fn tick(app: &mut App) -> Task<Message> {
         app.quality.read(view, &running.surface.lock().unwrap());
     }
     app.quality.refresh(view);
+    if let Some(eased) = app.quality.ease.update(view.screen_state == "active", view.local_share.map(|(problem, _)| problem), app.profile, now) {
+        let _ = running.share_profile.send((view.generation, eased, app.share_height));
+        desktop_native::metrics::send("share_eased", &[("viewers", view.local_share.map_or(0, |(_, viewers)| viewers).to_string())]);
+    }
     // Like the browser leaving fullscreen when the video element goes away.
     let windowed = if app.fullscreen.as_ref().is_some_and(|key| !is_shared(view, key)) { set_fullscreen(app, None) } else { Task::none() };
     // A share that ended takes its floating window back to the room.
     let windowed = if app.floating.as_ref().is_some_and(|key| !is_shared(&app.view, key)) { windowed.chain(set_floating(app, None)) } else { windowed };
     // Only the newest frame per tile is kept; the window uploads it when it draws.
+    let tiles = &app.tiles;
+    app.quality.drawn.retain(|key, _| tiles.contains_key(key));
     for (key, snapshot) in frames {
+        *app.quality.drawn.entry(key.clone()).or_default() += 1.0;
         app.sent += 1;
         let tile = app.tiles.entry(key).or_default();
         tile.shown_at.get_or_insert(now);
@@ -1405,6 +1412,10 @@ struct Quality {
     encoder: Option<String>,
     /// media_health and stall logs from the same reads.
     health: desktop_native::health::Health,
+    /// Our sharp share backing off to Balanced when the encoder can't keep up.
+    ease: quality::Ease,
+    /// Frames each tile took off the surface to draw, for media_health's ui_fps.
+    drawn: HashMap<TileKey, f64>,
 }
 
 impl Quality {
@@ -1459,7 +1470,8 @@ impl Quality {
                 if surface.kind(peer, track, view.screen_sharers.contains(peer), view.camera_sharers.contains(peer)) != Some(false) {
                     continue;
                 }
-                if let Some(reading) = Reading::parse(Side::Receive, inbound, link, at_ms) {
+                if let Some(mut reading) = Reading::parse(Side::Receive, inbound, link, at_ms) {
+                    reading.captured = self.drawn.get(&(peer.clone(), false)).copied();
                     readings.push((peer.clone(), Side::Receive, track.to_owned(), reading));
                 }
             }

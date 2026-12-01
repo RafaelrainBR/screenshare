@@ -48,6 +48,7 @@ pub struct Reading {
     pub work_seconds: f64,
     pub nack: f64,
     pub pli: f64,
+    /// Frames captured (send) or taken by the window to draw (receive), when the caller counts them.
     pub captured: Option<f64>,
     pub width: f64,
     pub height: f64,
@@ -336,6 +337,11 @@ fn report(link: &str, side: Side, windows: &[Window], last: &Reading, viewers: u
             attributes.push(("freezes", Value::from(sum(|window| window.freezes))));
             attributes.push(("freeze_seconds", round(sum(|window| window.freeze_seconds))));
             attributes.push(("jitter_ms", round(last.jitter_ms)));
+            // Frames the window took to draw: decoded fine but few drawn means our own window stalled.
+            let drawn: Option<f64> = windows.iter().map(|window| window.captured).sum();
+            if let Some(drawn) = drawn {
+                attributes.push(("ui_fps", round(drawn / seconds)));
+            }
         }
     }
     Log { name: "media_health", attributes }
