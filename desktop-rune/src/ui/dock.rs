@@ -191,9 +191,9 @@ fn device_panel(app: &App, picker: Picker) -> El {
     }
     // The web's .sound-option, under the outputs, and #usage-metrics-option where the build reports.
     if matches!(picker, Picker::Output) {
-        rows = rows.child(theme::check_row("Sons ao entrar, sair e compartilhar", 13.0, app.room_sounds, Message::ToggleRoomSounds));
+        rows = rows.child(theme::toggle_row("Sons ao entrar, sair e compartilhar", 13.0, app.room_sounds, Message::ToggleRoomSounds));
         if crate::telemetry::enabled() {
-            rows = rows.child(theme::check_row("Enviar estatísticas de uso anônimas", 13.0, app.metrics_on, Message::ToggleMetrics));
+            rows = rows.child(theme::toggle_row("Enviar estatísticas de uso anônimas", 13.0, app.metrics_on, Message::ToggleMetrics));
         }
     }
     theme::modal(col().w(260.0).padding(10.0).child(rows))

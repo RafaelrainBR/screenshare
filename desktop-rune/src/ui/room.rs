@@ -75,7 +75,8 @@ pub fn view(app: &App) -> El {
         let stage_width = app.size.0 - 20.0 - if app.chat_hidden { 0.0 } else { 300.0 } - 46.0;
         let fitted = if width <= stage_width { row().w_full().justify_center().child(tiles) } else { row().w_full().scroll_x().child(tiles) };
         // The rail keeps 46 px on the right for its toggle, as .screens-rail does.
-        row().w_full().h(110.0).pr(46.0).center_y().child(fitted)
+        // Tiles at its top: iced's responsive filled the 110 px, so its center_y never moved them.
+        row().w_full().h(110.0).pr(46.0).items_start().child(fitted)
     };
     let (paths, hint) = if app.rail_hidden { (icons::CHEVRON_UP, "Mostrar prévias") } else { (icons::CHEVRON_DOWN, "Ocultar prévias") };
     let toggle = glass_button(paths, 16.0, 32.0, hint, Message::ToggleRail).pin(None, None, Some(6.0), Some(2.0 + (40.0 - 2.0) * rail_open));
@@ -140,7 +141,7 @@ pub fn view(app: &App) -> El {
     }
     if app.confirm_leave {
         // leaveRoom's window.confirm: Enter leaves, Esc stays.
-        let buttons = row().w_full().gap(8.0).justify_end().child(theme::secondary("Cancelar", theme::TEXT(), Message::CancelLeave)).child(theme::danger("Sair da sala", Message::Leave));
+        let buttons = row().w_full().gap(8.0).justify_end().child(theme::grey("Cancelar", [8.0, 16.0], Message::CancelLeave)).child(theme::danger("Sair da sala", Message::Leave));
         let panel = theme::modal(
             col().key("leave-confirm").padding(20.0).gap(16.0).max_w(420.0).child(label("Há uma mensagem não enviada. Sair da sala e descartar o rascunho?", 14.0, theme::TEXT()).wrap().shrink()).child(buttons),
         );

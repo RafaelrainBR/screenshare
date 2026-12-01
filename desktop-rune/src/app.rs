@@ -503,6 +503,8 @@ pub fn sample_room(app: &mut App) {
     app.running = Some(Running { stop, thread: Some(thread), chat, screen, camera, devices, audio, share_profile, view: shared, surface: VideoSurface::default() });
     app.view = view;
     app.joined = true;
+    // Carla has been talking a while: her ring is fully on in a one-frame snapshot.
+    app.speaking_since.insert("c".into(), (true, Instant::now().checked_sub(Duration::from_secs(1)).unwrap_or_else(Instant::now)));
 }
 
 /// The sample room with Bruno sharing his screen: a made-up gradient frame on his tile.

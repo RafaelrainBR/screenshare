@@ -100,9 +100,22 @@ pub fn check_row(name: impl Into<String>, size: f32, checked: bool, press: Messa
     menu_row(row().gap(8.0).center_y().child(label(name, size, if checked { ACCENT() } else { TEXT() }).grow(1.0)).child(tick), press)
 }
 
-/// .btn-primary: accent, lighter on hover.
+/// A setting switched on or off from a menu: the tick alone shows it, the text stays plain.
+pub fn toggle_row(name: impl Into<String>, size: f32, on: bool, press: Message) -> El {
+    let tick = label(if on { "✓" } else { "" }, 14.0, ACCENT());
+    menu_row(row().gap(8.0).center_y().child(label(name, size, TEXT()).grow(1.0)).child(tick), press)
+}
+
+/// iced's built-in button::primary: accent, lighter on hover, 2 px corners.
 pub fn primary(caption: &str, press: Option<Message>) -> El {
-    button(el().px(16.0).py(8.0).radius(8.0).fill(ACCENT()).hover_fill(ACCENT_HOVER()).child(strong(caption, 14.0, ON_ACCENT())), press)
+    button(el().px(16.0).py(8.0).radius(2.0).fill(ACCENT()).hover_fill(ACCENT_HOVER()).child(strong(caption, 14.0, ON_ACCENT())), press)
+}
+
+/// iced's built-in button::secondary, which the leave and feedback dialogs kept: grey, dark text,
+/// lighter on hover. `pad` is iced's [vertical, horizontal] padding there.
+pub fn grey(caption: &str, pad: [f32; 2], press: Message) -> El {
+    let caption = label(caption, 14.0, hex(0x28292e));
+    button(el().px(pad[1]).py(pad[0]).radius(2.0).fill(hex(0x7d828d)).hover_fill(hex(0x8f949f)).child(caption), Some(press))
 }
 
 /// .btn-secondary / .btn-ghost: text on a surface that lights on hover.
@@ -112,7 +125,7 @@ pub fn secondary(caption: &str, color: Color, press: Message) -> El {
 
 /// .btn-error
 pub fn danger(caption: &str, press: Message) -> El {
-    button(el().px(16.0).py(8.0).radius(8.0).fill(DANGER()).hover_fill(RED_LINE()).child(strong(caption, 14.0, Color::WHITE)), Some(press))
+    button(el().px(16.0).py(8.0).radius(2.0).fill(DANGER()).hover_fill(RED_LINE()).child(strong(caption, 14.0, Color::WHITE)), Some(press))
 }
 
 /// .switch: a 34×20 track with a 14 px knob, accent when on.

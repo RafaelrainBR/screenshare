@@ -17,7 +17,7 @@ pub fn view(draft: &TextEdit) -> El {
         .on_edit(|app: &mut App| app.feedback.get_or_insert_default())
         .on_submit(|app: &mut App, tx| crate::dispatch(app, Message::SendFeedback, tx));
     let field = row().w_full().h(40.0).px(10.0).center_y().radius(8.0).fill(theme::BG()).border(1.0, theme::LINE()).child(input);
-    let actions = row().w_full().gap(8.0).justify_end().child(theme::primary("Enviar", Some(Message::SendFeedback))).child(theme::secondary("Cancelar", theme::TEXT(), Message::Feedback(false)));
+    let actions = row().w_full().gap(8.0).justify_end().child(theme::primary("Enviar", Some(Message::SendFeedback))).child(theme::grey("Cancelar", [9.0, 12.0], Message::Feedback(false)));
     let panel = theme::modal(
         col()
             .padding(24.0)
