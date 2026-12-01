@@ -65,6 +65,7 @@ class Session(
                 userList.firstOrNull { it.socketId == socketId }?.username ?: socketId.takeLast(6)
             },
             reportShare = { problem -> launch { websocketService.sendShareQuality(localRoomId, problem) } },
+            ownId = { localSocketId },
         )
 
     init {

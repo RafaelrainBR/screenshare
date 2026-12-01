@@ -13,13 +13,20 @@ pub fn set_enabled(on: bool) {
 }
 
 pub fn send(name: &str, attributes: &[(&str, String)]) {
+    let values: Vec<_> = attributes.iter().map(|(key, value)| (*key, sentry::protocol::Value::from(value.clone()))).collect();
+    send_values(name, &values);
+}
+
+/// As `send`, with numbers kept as numbers so Sentry can average and chart them.
+pub fn send_values(name: &str, attributes: &[(&str, sentry::protocol::Value)]) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
     let platform = if cfg!(target_os = "android") { "native-android" } else if cfg!(target_os = "macos") { "native-macos" } else { "native-windows" };
     let mut fields = sentry::protocol::Map::new();
-    for (key, value) in std::iter::once(("platform", platform.to_owned())).chain(attributes.iter().map(|(key, value)| (*key, value.clone()))) {
-        fields.insert(key.to_owned(), sentry::protocol::LogAttribute(sentry::protocol::Value::from(value)));
+    fields.insert("platform".to_owned(), sentry::protocol::LogAttribute(platform.into()));
+    for (key, value) in attributes {
+        fields.insert((*key).to_owned(), sentry::protocol::LogAttribute(value.clone()));
     }
     // Without a client (local builds, no DSN) the hub drops it.
     sentry::Hub::current().capture_log(sentry::protocol::Log {

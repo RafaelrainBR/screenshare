@@ -207,7 +207,11 @@ class ConnectionQuality(
     private val resolveUsername: (String) -> String,
     /** Sends what limits our share (a ShareProblem, or null); called only while the server relays it. */
     private val reportShare: (String?) -> Unit,
+    /** Our socket id, for the health logs' link; null between sockets. */
+    private val ownId: () -> String? = { null },
 ) {
+    private val health = MediaHealth()
+
     // Keyed by "peer:track", so a new share or a reconnection starts from fresh counters.
     private val sendSamples = mutableMapOf<String, SendSample>()
     private val receiveSamples = mutableMapOf<String, ReceiveSample>()
@@ -245,6 +249,7 @@ class ConnectionQuality(
         job = null
         sendSamples.clear()
         receiveSamples.clear()
+        health.clear()
         signals.clear()
         displayed.clear()
         relayLost()
@@ -282,6 +287,7 @@ class ConnectionQuality(
     private suspend fun tick() {
         val now = Date.now()
         val tiles = mutableMapOf<String, QualityProblem?>()
+        val readings = mutableMapOf<HealthKey, HealthReading>()
 
         val localTrack = screenSharing.localScreenStream?.getVideoTracks()?.firstOrNull()
         val seenSends = mutableSetOf<String>()
@@ -291,6 +297,9 @@ class ConnectionQuality(
                 peerConnections.peers.toList().mapNotNull { (peerId, peer) ->
                     val stats = peer.trackStats(localTrack.id)?.await() ?: return@mapNotNull null
                     encoderName(stats)?.let { encoder = it }
+                    healthReading(HealthSide.SEND, stats, now)?.let {
+                        readings[HealthKey(peerId, HealthSide.SEND, localTrack.id)] = it
+                    }
                     val sample = sendSample(stats, now) ?: return@mapNotNull null
                     val key = "$peerId:${localTrack.id}"
                     seenSends += key
@@ -305,12 +314,19 @@ class ConnectionQuality(
         screenSharing.remoteScreenStreams.toList().forEach { (peerId, stream) ->
             val track = stream.getVideoTracks().firstOrNull() ?: return@forEach
             val stats = peerConnections.peers[peerId]?.trackStats(track.id)?.await() ?: return@forEach
+            healthReading(HealthSide.RECEIVE, stats, now)?.let {
+                readings[HealthKey(peerId, HealthSide.RECEIVE, track.id)] = it
+            }
             val sample = receiveSample(stats) ?: return@forEach
             val key = "$peerId:${track.id}"
             seenReceives += key
             tiles[peerId] = receiveSamples.put(key, sample)?.let { receiveProblem(it, sample) }
         }
         receiveSamples.keys.retainAll(seenReceives)
+        ownId()?.let { id ->
+            val viewers = readings.keys.count { it.side == HealthSide.SEND }
+            health.observe(id, readings, viewers).forEach { platform.metricValues(it.name, it.attributes) }
+        }
 
         signals.keys.retainAll(tiles.keys)
         tiles.forEach { (tileId, measured) ->
