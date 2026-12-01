@@ -68,16 +68,25 @@ pub fn take_link() -> Option<String> {
     link
 }
 
+/// Where Windows looks up the screenshare: protocol for this user (it read
+/// `SoftwareClassesscreenshare`, without the separators, up to 1.0.9: links never reached the app).
+#[cfg(windows)]
+const PROTOCOL_KEY: &str = r"Software\Classes\screenshare";
+
 /// Registers the screenshare: protocol for this user, pointing at this exe; each launch refreshes the
 /// path, so the last copy opened (installed or portable) gets the links.
 /// shortcut: macOS has none yet; it needs CFBundleURLTypes in the bundle and an Apple Event handler.
 #[cfg(windows)]
 pub fn register_link_protocol() {
-    use windows::{Win32::System::Registry::RegSetKeyValueW, core::HSTRING};
+    use windows::{Win32::System::Registry::{RegDeleteKeyW, RegSetKeyValueW}, core::HSTRING};
+    // The flat, childless keys up to 1.0.9 wrote straight under HKCU; only ours bear these names.
+    for stray in [w!("SoftwareClassesscreenshare"), w!("SoftwareClassesscreenshareshellopencommand")] {
+        let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, stray) };
+    }
     let Ok(exe) = std::env::current_exe() else { return };
     let command = format!("\"{}\" \"%1\"", exe.display());
-    let root = r"SoftwareClassesscreenshare";
-    let open = format!(r"{root}shellopencommand");
+    let root = PROTOCOL_KEY;
+    let open = format!(r"{root}\shell\open\command");
     for (key, name, value) in [(root, None, "URL:Screenshare"), (root, Some("URL Protocol"), ""), (open.as_str(), None, command.as_str())] {
         let data: Vec<u16> = value.encode_utf16().chain([0]).collect();
         let name = name.map(HSTRING::from);
@@ -292,6 +301,12 @@ pub fn toggle_favorite(rooms: &[RecentRoom], id: &str) -> Vec<RecentRoom> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    #[test]
+    fn the_protocol_key_is_under_software_classes() {
+        assert_eq!(super::PROTOCOL_KEY.split('\\').collect::<Vec<_>>(), ["Software", "Classes", "screenshare"]);
+    }
+
     use super::*;
 
     fn ids(rooms: &[RecentRoom]) -> Vec<String> {
