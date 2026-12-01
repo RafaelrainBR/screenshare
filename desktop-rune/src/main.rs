@@ -1,85 +1,152 @@
-//! Prototype of the desktop UI in Rune: the join screen and the room's chat column, drawn with the
-//! app's own colours and embedded Barlow, to judge Rune's text against iced's before migrating.
-//! A bar at the top switches Rune's text rasterisers live (`FontSmoothing`).
-#![windows_subsystem = "windows"]
+//! Screenshare desktop with its UI in Rune: the shell around app.rs (desktop-native/src/main.rs's
+//! state and update), with iced's subscriptions as `poll` timers and its window tasks in window.rs.
+// Release builds are a GUI app on Windows: no console window behind it. Debug builds keep it for the logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod app;
+mod ui;
+mod window;
+// The iced app's modules without iced in them, shared as they are until the iced app goes.
+#[path = "../../desktop-native/src/sounds.rs"]
+mod sounds;
+#[path = "../../desktop-native/src/startup.rs"]
+mod startup;
+#[path = "../../desktop-native/src/telemetry.rs"]
+mod telemetry;
+#[path = "../../desktop-native/src/tray.rs"]
+mod tray;
+#[path = "../../desktop-native/src/updater.rs"]
+mod updater;
 
-use rune::shape::LineCap;
-use rune::tok::{Family, TextStyle};
-use rune::{App, AppSpec, Color, Cursor, Cx, El, FontSmoothing, Shape, TextEdit, Tx, col, el, row, text, text_input};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-const FONTS: [&[u8]; 5] = [
-    include_bytes!("../../client/src/jsMain/resources/fonts/barlow-regular.ttf"),
-    include_bytes!("../../client/src/jsMain/resources/fonts/barlow-semibold.ttf"),
-    include_bytes!("../../client/src/jsMain/resources/fonts/barlow-bold.ttf"),
-    include_bytes!("../../client/src/jsMain/resources/fonts/jetbrainsmono-regular.ttf"),
-    include_bytes!("../../client/src/jsMain/resources/fonts/jetbrainsmono-bold.ttf"),
-];
+use rune::{App as Shell, AppHandle, AppSpec, CloseResponse, Cx, El, FontSmoothing, KeyEvent, Tx, el};
+
+use app::{App, Effect, Message, Task};
+use ui::{feedback, join, panel, room, theme};
+
+pub const TITLE: &str = "Screenshare";
 const LOGO: &[u8] = include_bytes!("../../client/src/jsMain/resources/brand/screenshare-logo-on-dark.svg");
 
-const BARLOW: Family = Family::Named("Barlow");
-const MONO: Family = Family::Named("JetBrains Mono");
+/// The running app, for work that finishes off the UI thread. Unset in headless runs and tests,
+/// where that work does not run.
+static HANDLE: OnceLock<AppHandle<App>> = OnceLock::new();
 
-fn style(size: f32, weight: f32) -> TextStyle {
-    TextStyle::new(size, weight).family(BARLOW)
+thread_local! {
+    static LOGO_PIXELS: rune::Pixels = logo();
 }
 
-/// The iced theme's colours (desktop-native/src/ui/theme.rs).
-struct Palette {
-    bg: Color,
-    surface: Color,
-    surface_2: Color,
-    video: Color,
-    line: Color,
-    text: Color,
-    dim: Color,
-    faint: Color,
-    accent: Color,
-    on_accent: Color,
-    red: Color,
+/// Runs `message` through update, then what it asked for.
+pub fn dispatch(app: &mut App, message: Message, tx: &mut Tx) {
+    let task = app::update(app, message);
+    run(app, task, tx);
 }
 
-fn palette() -> Palette {
-    let c = |h: &str| rune::color::hex(h).expect("colour");
-    Palette {
-        bg: c("#101318"),
-        surface: c("#171d26"),
-        surface_2: c("#222b38"),
-        video: c("#13171e"),
-        line: c("#354151"),
-        text: c("#eef2fa"),
-        dim: c("#aab6c8"),
-        faint: c("#8592a6"),
-        accent: c("#8eb4fa"),
-        on_accent: c("#0c1022"),
-        red: c("#ef8791"),
+fn run(app: &mut App, Task(effects): Task, tx: &mut Tx) {
+    for effect in effects {
+        match effect {
+            Effect::Focus(id) if [app::NAME_INPUT, room::CHAT_INPUT, feedback::INPUT, join::ROOM_INPUT].contains(&id) => tx.focus(id, false),
+            // Focusing an id nobody has unfocuses the field behind a modal, so its keys reach the app.
+            Effect::Focus(_) => tx.blur(),
+            Effect::Window(win) => {
+                if let Some(handle) = HANDLE.get() {
+                    window::apply(win, handle, tx);
+                }
+            }
+            Effect::Copy(text) => {
+                if let Ok(mut clipboard) = arboard::Clipboard::new() {
+                    let _ = clipboard.set_text(text);
+                }
+            }
+            Effect::Exit => {
+                app.running = None;
+                tx.quit();
+            }
+            Effect::Spawn(work) => {
+                let Some(handle) = HANDLE.get().cloned() else { continue };
+                std::thread::spawn(move || {
+                    let message = work();
+                    handle.update(move |app, tx| dispatch(app, message, tx));
+                });
+            }
+        }
     }
 }
 
-const PERSON: &str = "M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21a8 8 0 0 1 16 0";
-const HASH: &str = "M5 9h15M4 15h15M10 3 8 21M16 3l-2 18";
-const ARROW: &str = "M5 12h14M13 6l6 6-6 6";
-const SEND: &str = "M22 2 11 13M22 2l-7 20-4-9-9-4z";
-const MIC_OFF: &str = "M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0V5M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8M3 3l18 18";
-
-fn icon(d: &str, size: f32, color: Color) -> El {
-    el().size(size, size).shape(Shape::new().view_box(24.0, 24.0).stroke_svg(d, 1.8, LineCap::Round, color))
+/// iced's subscriptions: each timer sends its message when due; the next one wakes the loop.
+fn poll(app: &mut App, _: f64, tx: &mut Tx) -> bool {
+    let now = Instant::now();
+    let headless = rune::is_headless();
+    let due = |last: &mut Option<Instant>, every: Duration| {
+        let ready = last.is_none_or(|at| now.duration_since(at) >= every);
+        if ready {
+            *last = Some(now);
+        }
+        ready
+    };
+    let mut messages = Vec::new();
+    // Tray clicks and a second launch's "show" request.
+    if !headless && due(&mut app.timers.tray, Duration::from_millis(100)) {
+        messages.push(Message::TrayPoll);
+    }
+    if !headless && due(&mut app.timers.update, Duration::from_secs(6 * 3600)) {
+        messages.push(Message::CheckUpdate);
+    }
+    let tick = app::tick_every(app);
+    if app.running.is_some() && due(&mut app.timers.tick, tick) {
+        messages.push(Message::Tick);
+    }
+    if app.follow.is_some() && due(&mut app.timers.follow, Duration::from_secs(2)) {
+        messages.push(Message::FollowPoll);
+    }
+    // Like the web wizard: windows that open or close show up while it is open.
+    if app.wizard.is_some() && !headless && due(&mut app.timers.sources, Duration::from_secs(2)) {
+        messages.push(Message::RefreshSources(false));
+    }
+    // The panel hides when another window takes the focus, like the Tauri panel.
+    if app.compact && app.visible && !headless && !window::focused() {
+        messages.push(Message::PanelBlur);
+    }
+    let changed = !messages.is_empty();
+    for message in messages {
+        dispatch(app, message, tx);
+    }
+    if !headless {
+        tx.wake_after(if app.running.is_some() { tick } else { Duration::from_millis(100) });
+    }
+    changed
 }
 
-#[derive(PartialEq)]
-enum Screen {
-    Join,
-    Room,
+fn on_key(app: &mut App, event: &KeyEvent, tx: &mut Tx) -> bool {
+    match app::shortcut(app, event) {
+        Some(task) => {
+            run(app, task, tx);
+            true
+        }
+        None => false,
+    }
 }
 
-struct State {
-    screen: Screen,
-    name: TextEdit,
-    room: TextEdit,
-    draft: TextEdit,
-    autostart: bool,
-    messages: Vec<(&'static str, String, &'static str)>,
-    smoothing: FontSmoothing,
-    logo: rune::Pixels,
+fn close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
+    dispatch(app, Message::CloseRequested, tx);
+    CloseResponse::Defer
+}
+
+fn view(app: &App, _: &mut Cx<App>) -> El {
+    let screen = if app.compact {
+        panel::view(app)
+    } else if let Some(key) = app.floating.as_ref().filter(|_| app.running.is_some()) {
+        room::floating(app, key)
+    } else if app.running.is_some() {
+        room::view(app)
+    } else {
+        LOGO_PIXELS.with(|logo| join::view(app, logo))
+    };
+    let mut root = el().w_full().h_full().fill(theme::BG()).on_layout(|app: &mut App, rect: [f32; 4]| app.size = (rect[2], rect[3])).child(screen.w_full().h_full());
+    if let Some(draft) = &app.feedback {
+        root = root.child(feedback::view(draft));
+    }
+    root
 }
 
 fn logo() -> rune::Pixels {
@@ -96,163 +163,170 @@ fn logo() -> rune::Pixels {
     pixels
 }
 
-fn view(s: &State, _: &mut Cx<State>) -> El {
-    let p = palette();
-    let body = match s.screen {
-        Screen::Join => join(s, &p),
-        Screen::Room => room(s, &p),
-    };
-    col().w_full().h_full().fill(p.bg).child(modes(s, &p)).child(body.grow(1.0).min_h(0.0))
-}
-
-/// Not part of the app: the rasteriser switch for comparing.
-fn modes(s: &State, p: &Palette) -> El {
-    let mut bar = row().w_full().px(12.0).py(6.0).gap(4.0).center_y().fill(p.surface).border_sides([0.0, 0.0, 1.0, 0.0], p.line)
-        .child(text("Texto:").font(style(12.0, 400.0)).color(p.faint));
-    for mode in FontSmoothing::ALL {
-        let on = mode == s.smoothing;
-        bar = bar.child(
-            el().key(format!("mode-{mode:?}")).px(8.0).py(3.0).radius(6.0).cursor(Cursor::Pointer)
-                .fill(if on { p.accent } else { Color::TRANSPARENT }).hover_fill(if on { p.accent } else { p.surface_2 })
-                .child(text(format!("{mode:?}")).font(style(12.0, 600.0)).color(if on { p.on_accent } else { p.dim }))
-                .on_press_tx(move |s: &mut State, tx: &mut Tx| {
-                    s.smoothing = mode;
-                    tx.set_font_smoothing(mode);
-                }),
-        );
+/// The first state. Headless runs (snapshots, tests) never read the user's files: their pictures
+/// get published.
+fn init() -> App {
+    if rune::is_headless() {
+        return app::sample();
     }
-    bar
+    app::boot()
 }
 
-fn field<'a>(edit: &TextEdit, key: &str, placeholder: &str, glyph: &str, p: &Palette, bind: fn(&mut State) -> &mut TextEdit) -> El {
-    let input = text_input(edit, style(14.0, 400.0)).key(key).single_line().placeholder(placeholder, p.faint).color(p.text)
-        .grow(1.0).on_edit(bind);
-    row().w_full().h(44.0).px(12.0).gap(10.0).center_y().radius(8.0).fill(p.bg).border(1.0, p.line)
-        .child(icon(glyph, 18.0, p.dim)).child(input)
-}
-
-fn join(s: &State, p: &Palette) -> El {
-    let label = |t: &str| text(t).font(style(14.0, 400.0)).color(p.text);
-    let check = row().gap(9.0).center_y().cursor(Cursor::Pointer)
-        .child(el().size(16.0, 16.0).radius(4.0).border(1.0, p.line).fill(if s.autostart { p.accent } else { p.bg }))
-        .child(text("Iniciar com o sistema e voltar a esta sala").font(style(13.0, 400.0)).color(p.text))
-        .on_press(|s: &mut State| s.autostart = !s.autostart);
-    let enter = row().key("join").w_full().h(42.0).center().gap(6.0).radius(8.0).fill(p.accent).cursor(Cursor::Pointer)
-        .child(text("Entrar na sala").font(style(14.0, 600.0)).color(p.on_accent))
-        .child(icon(ARROW, 18.0, p.on_accent))
-        .on_press(|s: &mut State| s.screen = Screen::Room);
-    let private = el().w_full().h(38.0).center().radius(8.0).hover_fill(p.line).cursor(Cursor::Pointer)
-        .child(text("Criar sala privada").font(style(14.0, 400.0)).color(p.dim));
-    let fields = col().w_full().gap(8.0)
-        .child(label("Seu nome"))
-        .child(field(&s.name, "name", "Como você aparece na sala", PERSON, p, |s| &mut s.name))
-        .child(label("Código da sala"))
-        .child(field(&s.room, "room", "ex: 4f8a2c1e", HASH, p, |s| &mut s.room))
-        .child(text("Código opcional ao criar uma sala.").font(style(11.0, 400.0)).color(p.faint))
-        .child(check)
-        .child(el().h(5.0))
-        .child(enter)
-        .child(private);
-    let card = col().w(430.0).padding(28.0).gap(22.0).radius(14.0).fill(p.surface).border(1.0, p.line)
-        .child(el().size(112.0, 87.0).pixels(&s.logo))
-        .child(col().gap(7.0)
-            .child(text("Participar de uma sala").font(style(26.0, 700.0)).color(p.text))
-            .child(text("Use um código recebido ou deixe vazio para criar uma sala.").font(style(14.0, 400.0)).color(p.dim)))
-        .child(fields);
-    col().w_full().center().padding(24.0).child(card)
-}
-
-fn room(s: &State, p: &Palette) -> El {
-    let stage = col().grow(1.0).h_full().padding(12.0).gap(10.0)
-        .child(col().w_full().grow(1.0).center().gap(4.0).radius(10.0).fill(p.video).border(1.0, p.line)
-            .child(text("Nenhuma tela compartilhada").font(style(14.0, 700.0)).color(p.text))
-            .child(text("Compartilhe sua tela ou aguarde outra pessoa.").font(style(14.0, 400.0)).color(p.dim)))
-        .child(row().w_full().center().child(
-            el().key("leave").px(14.0).py(8.0).radius(8.0).border(1.0, p.line).cursor(Cursor::Pointer).hover_fill(p.surface_2)
-                .child(text("Sair da sala").font(style(13.0, 600.0)).color(p.red))
-                .on_press(|s: &mut State| s.screen = Screen::Join),
-        ));
-    let name = s.name.text.trim();
-    let me = if name.is_empty() { "Ana" } else { name };
-    let header = row().w_full().h(44.0).px(8.0).gap(8.0).center_y().border_sides([0.0, 0.0, 1.0, 0.0], p.line)
-        .child(text("Conversa").font(style(15.0, 700.0)).color(p.text).grow(1.0))
-        .child(row().px(8.0).py(4.0).gap(6.0).center_y().radius(6.0).fill(p.surface_2).border(1.0, p.line)
-            .child(text("SALA").font(TextStyle::new(11.0, 400.0).family(MONO)).color(p.faint))
-            .child(text("festa-do-cs").font(TextStyle::new(13.0, 700.0).family(MONO)).color(p.text)));
-    let person = |initial: &str, who: String, muted: bool| {
-        let mut line = row().w_full().gap(8.0).center_y().py(3.0)
-            .child(el().size(22.0, 22.0).radius(11.0).fill(p.surface_2).center().child(text(initial.to_owned()).font(style(11.0, 700.0)).color(p.text)))
-            .child(text(who).font(style(14.0, 400.0)).color(p.text).grow(1.0));
-        if muted {
-            line = line.child(icon(MIC_OFF, 16.0, p.red));
-        }
-        line
-    };
-    let people = col().w_full().px(8.0).py(8.0).gap(2.0).border_sides([0.0, 0.0, 1.0, 0.0], p.line)
-        .child(text("Na sala · 2").font(style(12.0, 400.0)).color(p.dim))
-        .child(person("A", format!("{me} (Você)"), true))
-        .child(person("B", "Bruno".to_owned(), false));
-    let mut messages = col().w_full().grow(1.0).min_h(0.0).px(8.0).py(10.0).gap(12.0);
-    for (who, body, at) in &s.messages {
-        let mine = *who == "Você";
-        let bubble = el().px(10.0).py(7.0).radius(8.0).fill(if mine { p.accent } else { p.surface_2 }).max_w(220.0)
-            .child(text(body.clone()).font(style(14.0, 400.0)).color(if mine { p.on_accent } else { p.text }).wrap().shrink()).shrink();
-        messages = messages.child(
-            row().w_full().gap(8.0)
-                .child(el().size(26.0, 26.0).radius(13.0).fill(p.surface_2).center().child(text(who[..1].to_owned()).font(style(11.0, 700.0)).color(p.text)))
-                .child(col().gap(4.0).shrink()
-                    .child(row().gap(6.0).center_y()
-                        .child(text(*who).font(style(12.0, 400.0)).color(p.dim))
-                        .child(text(*at).font(TextStyle::new(11.0, 400.0).family(MONO)).color(p.faint)))
-                    .child(bubble)),
-        );
-    }
-    let composer = row().w_full().padding(8.0).gap(6.0).border_sides([1.0, 0.0, 0.0, 0.0], p.line)
-        .child(row().grow(1.0).h(38.0).px(10.0).center_y().radius(8.0).fill(p.bg).border(1.0, p.line)
-            .child(text_input(&s.draft, style(14.0, 400.0)).key("draft").single_line().placeholder("Mensagem", p.faint).color(p.text).grow(1.0)
-                .on_edit(|s: &mut State| &mut s.draft).on_submit(|s: &mut State, _| send(s))))
-        .child(el().size(38.0, 38.0).center().radius(8.0).fill(p.accent).cursor(Cursor::Pointer).child(icon(SEND, 16.0, p.on_accent)).on_press(send));
-    let chat = col().w(300.0).h_full().min_h(0.0).fill(p.surface).border_sides([0.0, 0.0, 0.0, 1.0], p.line)
-        .child(header).child(people).child(messages).child(composer);
-    row().w_full().h_full().min_h(0.0).child(stage).child(chat)
-}
-
-fn send(s: &mut State) {
-    let body = s.draft.text.trim().to_owned();
-    if !body.is_empty() {
-        s.messages.push(("Você", body, "21:49"));
-        s.draft.clear();
-    }
-}
-
-fn main() {
-    for (i, bytes) in FONTS.into_iter().enumerate() {
-        if i == 1 && std::env::var_os("SS_NO_SEMIBOLD").is_some() { continue; }
-        rune::text::add_font(bytes);
-    }
-    let spec = AppSpec { scenes: &[("room", |s: &mut State| s.screen = Screen::Room)], ..AppSpec::new("Screenshare (Rune)", (1280.0, 780.0), initial, view) };
-    App::new(spec).font_smoothing(smoothing()).run();
-}
-
-/// DirectWrite (Chromium's text) on Windows; `SS_TEXT=<mode>` picks another for headless comparisons.
+/// DirectWrite (Chromium's text) on Windows, chosen at PORTÃO 1; `SS_TEXT=<mode>` picks another
+/// for headless comparisons.
 fn smoothing() -> FontSmoothing {
     let chosen = std::env::var("SS_TEXT").ok().and_then(|name| FontSmoothing::ALL.into_iter().find(|mode| format!("{mode:?}") == name));
     chosen.unwrap_or(if cfg!(windows) { FontSmoothing::DirectWrite } else { FontSmoothing::WindfoilChromium })
 }
 
-fn initial() -> State {
-    State {
-        screen: Screen::Join,
-        name: TextEdit::new("Ana"),
-        room: TextEdit::new(""),
-        draft: TextEdit::new(""),
-        autostart: false,
-        messages: vec![
-            ("Sistema", "Você entrou na sala festa-do-cs".to_owned(), "21:47"),
-            ("Bruno", "cheguei, já tô no Discord".to_owned(), "21:48"),
-            ("Você", "Bora? Vou compartilhar o jogo agora".to_owned(), "21:48"),
-        ],
-        smoothing: smoothing(),
-        logo: logo(),
+/// `--snap x.png --scene <name>` (debug builds): every screen with made-up people and sources.
+const SCENES: &[(&str, fn(&mut App))] = &[
+    ("join", |_| {}),
+    ("room", app::sample_room),
+    ("room-video", app::sample_video),
+    ("dock-share-menu", |app| {
+        app::sample_room(app);
+        app.share_menu = Some(ui::profile::Menu::Main);
+    }),
+    ("dock-output", |app| {
+        app::sample_room(app);
+        app.device_picker = Some(ui::dock::Picker::Output);
+    }),
+    ("peer-menu", |app| {
+        app::sample_room(app);
+        app.menu_at = Some((700.0, 300.0));
+        app.peer_options = Some(("b".into(), None));
+    }),
+    ("wizard", app::sample_wizard),
+    ("wizard-advanced", |app| {
+        app::sample_wizard(app);
+        app.advanced = true;
+    }),
+    ("permission", |app| {
+        app::sample_room(app);
+        app.permission = Some((ui::permission::Media::Camera, ui::permission::help(ui::permission::Media::Camera, "PERMISSION_DENIED: x")));
+    }),
+    ("leave-confirm", |app| {
+        app::sample_room(app);
+        app.confirm_leave = true;
+    }),
+    ("feedback", |app| app.feedback = Some(rune::TextEdit::new(""))),
+    ("panel", |app| {
+        app::sample_room(app);
+        app.compact = true;
+    }),
+    ("floating", |app| {
+        app::sample_video(app);
+        app.floating = Some(("b".into(), false));
+    }),
+    ("notice", |app| {
+        app::sample_room(app);
+        app.notice = Some(("Link da sala copiado".into(), Instant::now() - Duration::from_secs(1)));
+    }),
+];
+
+fn main() {
+    let headless = rune::is_headless();
+    // Flushes what is queued when main returns.
+    let _telemetry = (!headless).then(|| {
+        telemetry::redirect_stderr();
+        let guard = telemetry::init();
+        telemetry::watch_memory();
+        telemetry::info(&format!("started {} (rune)", option_env!("SENTRY_RELEASE").unwrap_or(concat!("dev ", env!("CARGO_PKG_VERSION")))));
+        updater::wait_for_replaced();
+        guard
+    });
+    if !headless && !startup::first_instance() {
+        return;
+    }
+    let spec = AppSpec {
+        min_size: Some((420.0, 400.0)),
+        scenes: SCENES,
+        fonts: &[theme::BARLOW, theme::BARLOW_BOLD],
+        families: ("Barlow", "Consolas"),
+        poll: Some(poll),
+        on_key: Some(on_key),
+        ..AppSpec::new(TITLE, (1280.0, 780.0), init, view)
+    };
+    let mut shell = Shell::new(spec).keep_running().on_close_request(close_request).font_smoothing(smoothing());
+    // A login launch starts in the tray; start_up shows the window when there is nothing to rejoin.
+    if !headless && startup::launched_at_login() {
+        shell = shell.windowless();
+    }
+    if !headless {
+        let handle = shell.handle();
+        let _ = HANDLE.set(handle.clone());
+        // The tray belongs to the thread that pumps its messages: this one, Rune's UI thread.
+        let has_tray = tray::install();
+        handle.update(move |app, tx| {
+            app.has_tray = has_tray;
+            let task = app::start_up(app);
+            run(app, task, tx);
+        });
+    }
+    shell.run();
+}
+
+#[cfg(test)]
+mod tests {
+    use rune::{Env, Runtime};
+
+    use super::*;
+
+    fn runtime(scene: fn(&mut App)) -> Runtime<App> {
+        let mut app = app::sample();
+        scene(&mut app);
+        let mut rt = Runtime::new(app, view, (1280.0, 780.0), Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        rt
+    }
+
+    fn click(rt: &mut Runtime<App>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("{key} is on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn the_join_button_waits_for_a_name() {
+        let mut rt = runtime(|app| app.name = rune::TextEdit::new("  "));
+        click(&mut rt, "join");
+        assert!(rt.state.running.is_none(), "no name, no room");
+    }
+
+    #[test]
+    fn the_dock_turns_the_microphone_on() {
+        let mut rt = runtime(app::sample_room);
+        assert!(!rt.state.mic_attempt);
+        click(&mut rt, "mic");
+        assert!(rt.state.mic_attempt, "the microphone was asked to turn on");
+    }
+
+    #[test]
+    fn the_share_chevron_opens_its_menu_and_a_click_outside_closes_it() {
+        let mut rt = runtime(app::sample_room);
+        click(&mut rt, "share-picker");
+        assert_eq!(rt.state.share_menu, Some(ui::profile::Menu::Main));
+        rt.pointer_down(600.0, 200.0);
+        rt.pointer_up(600.0, 200.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.share_menu, None);
+    }
+
+    #[test]
+    fn a_click_on_a_source_picks_it() {
+        let mut rt = runtime(app::sample_wizard);
+        click(&mut rt, "source-s1");
+        assert_eq!(rt.state.wizard.as_ref().and_then(|w| w.selected.as_ref()).map(|s| s.id.as_str()), Some("s1"));
+    }
+
+    #[test]
+    fn the_rail_folds_away() {
+        let mut rt = runtime(app::sample_room);
+        assert!(rt.find("avatar-b").is_some(), "people without a video sit in the rail");
+        rt.state.rail_hidden = true;
+        rt.frame(1.0);
+        assert!(rt.find("avatar-b").is_none());
     }
 }

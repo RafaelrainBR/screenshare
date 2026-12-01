@@ -1,0 +1,352 @@
+//! Share wizard, like the web #quality-modal (desktop-native/src/ui/wizard.rs): pick a screen or
+//! window (with thumbnails), the profile and whether to send its audio.
+use std::collections::HashMap;
+
+use desktop_native::{
+    ScreenAudioMode, ShareSource,
+    sources::{Source, SourceKind},
+    session::ScreenOptions,
+    share::{SharePreset, ShareProfile},
+};
+use rune::{El, ScrollSpec, col, el, row};
+
+use super::theme::{self, label, strong};
+use super::{motion, profile};
+use crate::app::{Message, Task};
+
+pub struct Wizard {
+    /// Screens first, then windows by title, as the web lists them.
+    pub sources: Option<Vec<Source>>,
+    /// None: the capture failed (usually a minimized window).
+    pub thumbs: HashMap<String, Option<rune::Pixels>>,
+    /// When each thumbnail arrived: it fades in instead of popping in.
+    pub thumbs_at: HashMap<String, std::time::Instant>,
+    pub selected: Option<Source>,
+    pub audio: bool,
+    /// A listing is in flight, so the 2 s refresh does not stack them.
+    pub loading: bool,
+    /// The open list (iced's pick_list): the preset, or one of the three fields.
+    pub list: Option<List>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum List {
+    Preset,
+    Field(profile::Field),
+}
+
+impl Wizard {
+    pub fn open() -> Self {
+        Self { sources: None, thumbs: HashMap::new(), thumbs_at: HashMap::new(), selected: None, audio: false, loading: true, list: None }
+    }
+
+    pub fn set_thumbnail(&mut self, id: String, pixels: Option<rune::Pixels>) {
+        self.thumbs_at.entry(id.clone()).or_insert_with(std::time::Instant::now);
+        self.thumbs.insert(id, pixels);
+    }
+
+    pub fn animating(&self) -> bool {
+        self.thumbs_at.values().any(|at| motion::running(Some(*at), motion::ENTER))
+    }
+}
+
+fn preset_label(preset: SharePreset) -> &'static str {
+    match preset {
+        SharePreset::Game => "Jogo · ação fluida, 60 fps",
+        SharePreset::Video => "Vídeo · uso geral, imagem nítida, 30 fps",
+        SharePreset::Text => "Código e texto · letras nítidas, 10 fps",
+    }
+}
+
+/// Lists sources off the UI thread, skipping this app's own windows.
+pub fn load_sources() -> Task {
+    load_sources_into(Message::Sources)
+}
+
+/// A listing without our own windows, delivered as `message`.
+pub fn load_sources_into(message: fn(Vec<Source>) -> Message) -> Task {
+    Task::blocking(move || {
+        let own = std::process::id();
+        message(desktop_native::sources::enumerate().into_iter().filter(|s| s.pid != own || s.kind == SourceKind::Screen).collect())
+    })
+}
+
+/// One task per tile; desktop-capture serializes the captures itself.
+pub fn load_thumbnails(sources: &[Source]) -> Task {
+    Task::batch(sources.iter().cloned().map(|source| {
+        Task::blocking(move || {
+            let pixels = desktop_native::sources::thumbnail(&source).map(|(width, height, rgba)| {
+                let pixels = rune::Pixels::new();
+                pixels.set(width, height, rgba);
+                pixels
+            });
+            Message::Thumbnail(source.id, pixels)
+        })
+    }))
+}
+
+fn same(a: &Source, b: &Source) -> bool {
+    a.id == b.id && a.pid == b.pid
+}
+
+impl Wizard {
+    /// Takes a fresh listing and returns the sources that still need a thumbnail.
+    /// A closed window disappears and can no longer be chosen.
+    pub fn set_sources(&mut self, mut sources: Vec<Source>) -> Vec<Source> {
+        self.loading = false;
+        sources.sort_by_cached_key(|s| (s.kind != SourceKind::Screen, if s.kind == SourceKind::Screen { String::new() } else { s.title.to_lowercase() }));
+        self.selected = self.selected.take().and_then(|picked| sources.iter().find(|s| same(s, &picked)).cloned());
+        let missing = sources.iter().filter(|s| !self.thumbs.contains_key(&s.id)).cloned().collect();
+        self.sources = Some(sources);
+        missing
+    }
+
+    pub fn options(&self, profile: ShareProfile) -> Option<ScreenOptions> {
+        let source = self.selected.as_ref()?;
+        let (left, top, right, bottom) = source.rect;
+        let height = (bottom - top).max(1) as u32;
+        let window = source.kind == SourceKind::Window;
+        Some(ScreenOptions {
+            source: if window {
+                ShareSource::Window { hwnd: source.hwnd, pid: source.pid }
+            } else {
+                ShareSource::Screen { left, top, width: (right - left).max(1) as u32, height }
+            },
+            profile,
+            // The bitrate ceiling follows the source height, capped like the web presets at 1080p.
+            height: height.min(1080),
+            // Like nativeAudioMode in ScreenSharing.kt: a window sends its app, a screen the PC.
+            audio_mode: match (self.audio, window) {
+                (false, _) => ScreenAudioMode::None,
+                (true, true) => ScreenAudioMode::Application,
+                (true, false) => ScreenAudioMode::Computer,
+            },
+        })
+    }
+
+    pub fn select(&mut self, id: &str) {
+        self.selected = self.sources.iter().flatten().find(|s| s.id == id).cloned();
+    }
+
+    /// Arrow keys: move the selection through the tiles.
+    pub fn step(&mut self, delta: isize) {
+        let Some(sources) = &self.sources else { return };
+        if sources.is_empty() {
+            return;
+        }
+        let current = sources.iter().position(|s| self.selected.as_ref().is_some_and(|picked| same(s, picked)));
+        let next = match current {
+            Some(i) => (i as isize + delta).rem_euclid(sources.len() as isize) as usize,
+            None => 0,
+        };
+        self.selected = Some(sources[next].clone());
+    }
+
+    /// Texts of setShareAudio in InterfaceHandlers.kt.
+    fn audio_texts(&self) -> (&'static str, String) {
+        match &self.selected {
+            None => ("Áudio", "Escolha uma tela ou janela.".into()),
+            Some(s) if s.kind == SourceKind::Screen => {
+                ("Áudio do computador", "Sem o som do Discord, de outras chamadas (Teams, Zoom, WhatsApp…) e do próprio Screenshare.".into())
+            }
+            Some(s) => ("Áudio do aplicativo", format!("Enviar só o som de {}.", s.title)),
+        }
+    }
+
+    /// updateSourceState in InterfaceHandlers.kt.
+    fn state(&self) -> &'static str {
+        match (&self.sources, &self.selected) {
+            (None, _) => "Carregando telas e janelas…",
+            (Some(sources), _) if sources.is_empty() => "Nenhuma tela ou janela disponível agora.",
+            (_, None) => "Escolha o que você quer compartilhar.",
+            _ => "",
+        }
+    }
+
+    fn tile(&self, source: &Source) -> El {
+        let preview = match self.thumbs.get(&source.id) {
+            Some(Some(pixels)) => {
+                let shown = self.thumbs_at.get(&source.id).map_or(1.0, |at| motion::progress(*at, motion::ENTER));
+                el().w_full().h(124.0).pixels_fit(pixels, rune::SurfaceFit::Fit).opacity(shown)
+            }
+            Some(None) => el().w_full().h(124.0).center().child(label("Sem preview (janela minimizada?)", 11.0, theme::DIM())),
+            None => el().w_full().h(124.0).center().child(label("Carregando preview…", 11.0, theme::DIM())),
+        };
+        let picked = self.selected.as_ref().is_some_and(|s| same(s, source));
+        let tile = col()
+            .key(format!("source-{}", source.id))
+            .w(240.0)
+            .padding(8.0)
+            .gap(7.0)
+            .radius(7.0)
+            .fill(theme::SURFACE_2())
+            .hover_fill(theme::HOVER())
+            .border(1.0, if picked { theme::ACCENT() } else { theme::LINE() })
+            .press_scale(0.98)
+            .child(preview)
+            .child(label(source.title.as_str(), 13.0, theme::TEXT()).nowrap().truncate());
+        theme::button(tile, Some(Message::Pick(source.id.clone())))
+    }
+
+    /// iced's pick_list: the current value, and its options under it while `list` is open.
+    fn pick(&self, list: List, current: Option<&str>, placeholder: &str, options: Vec<(&'static str, bool, Message)>) -> El {
+        let open = self.list == Some(list);
+        let (shown, color) = current.map_or((placeholder, theme::FAINT()), |c| (c, theme::TEXT()));
+        let head = row()
+            .w_full()
+            .px(10.0)
+            .py(7.0)
+            .gap(8.0)
+            .center_y()
+            .radius(6.0)
+            .fill(theme::SURFACE_2())
+            .hover_fill(theme::HOVER())
+            .border(1.0, if open { theme::ACCENT() } else { theme::LINE() })
+            .child(label(shown, 14.0, color).nowrap().truncate().grow(1.0).w(0.0).min_w(0.0))
+            .child(label("▾", 12.0, theme::DIM()));
+        let mut picker = col().w_full().gap(2.0).child(theme::button(head, Some(Message::WizardList((!open).then_some(list)))));
+        if open {
+            let items = options.into_iter().fold(col().w_full().padding(4.0).gap(2.0), |items, (caption, checked, message)| items.child(theme::check_row(caption, 13.0, checked, message)));
+            picker = picker.child(theme::modal(items));
+        }
+        picker
+    }
+
+    /// `advanced`: the "Ajustes avançados" section is open.
+    /// `border`: the yellow border around a shared window is on (Windows only).
+    pub fn view(&self, profile: ShareProfile, advanced: bool, border: bool) -> El {
+        let mut list = col().w_full().gap(8.0);
+        if let Some(sources) = &self.sources {
+            for (kind, caption) in [(SourceKind::Screen, "Telas"), (SourceKind::Window, "Janelas")] {
+                let group: Vec<_> = sources.iter().filter(|s| s.kind == kind).collect();
+                if group.is_empty() {
+                    continue;
+                }
+                list = list.child(strong(caption, 11.0, theme::DIM()));
+                list = list.child(group.into_iter().fold(row().w_full().gap(8.0).flex_wrap(), |tiles, s| tiles.child(self.tile(s))));
+            }
+        }
+        let (audio_title, audio_desc) = self.audio_texts();
+        let audio = row()
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .gap(12.0)
+            .center_y()
+            .radius(7.0)
+            .fill(theme::SURFACE_2())
+            .hover_fill(theme::HOVER())
+            .border(1.0, theme::LINE())
+            .child(col().grow(1.0).w(0.0).gap(3.0).child(strong(audio_title, 14.0, theme::TEXT())).child(label(audio_desc, 11.0, theme::DIM()).wrap().shrink()))
+            .child(theme::switch(self.audio));
+        let audio = theme::button(audio, Some(Message::ToggleShareAudio));
+        let matching = profile::matching(profile);
+        let presets = SharePreset::ALL.into_iter().map(|p| (preset_label(p), matching == Some(p), Message::SetProfile(p.profile()))).collect();
+        let preset = self.pick(List::Preset, matching.map(preset_label), "Personalizado", presets);
+        // #share-quality: a summary that opens the three fields; the native capture keeps the source size.
+        let summary = row()
+            .py(4.0)
+            .gap(8.0)
+            .center_y()
+            .child(label(if advanced { "▾" } else { "▸" }, 14.0, theme::DIM()))
+            .child(strong("Ajustes avançados", 12.0, theme::TEXT()))
+            .child(label(profile::summary(profile), 12.0, theme::DIM()));
+        let mut quality = col().w_full().gap(6.0).child(theme::button(summary, Some(Message::ToggleAdvanced)));
+        if advanced {
+            let fields = profile::Field::ALL.into_iter().fold(row().w_full().gap(8.0), |line, field| {
+                let options = field.choices().iter().map(|choice| (choice.label, field.current(profile) == Some(*choice), Message::SetProfile(field.set(profile, choice.value)))).collect();
+                let current = field.current(profile).map(|choice| choice.label);
+                line.child(col().grow(1.0).w(0.0).gap(4.0).child(strong(field.title(), 12.0, theme::TEXT())).child(self.pick(List::Field(field), current, "", options)))
+            });
+            quality = quality.child(fields);
+            if profile.max_bitrate.is_some() {
+                quality = quality.child(label("Acima do seu upload, a imagem trava para todos.", 11.0, theme::DIM()));
+            }
+            quality = quality.child(label(profile::LIVE_NOTE, 11.0, theme::DIM()).wrap().shrink());
+            // The "compartilhando" indicator people can opt into; off by default, as they asked.
+            if cfg!(windows) {
+                let tick = el().size(16.0, 16.0).center().radius(4.0).border(1.0, if border { theme::ACCENT() } else { theme::LINE() }).fill(if border { theme::ACCENT() } else { theme::BG() });
+                let check = row().gap(8.0).center_y().child(tick.child(label(if border { "✓" } else { "" }, 12.0, theme::ON_ACCENT()))).child(label("Mostrar uma borda na janela compartilhada", 12.0, theme::TEXT()));
+                quality = quality.child(theme::button(check, Some(Message::ToggleShareBorder)));
+            }
+        }
+        let refresh = theme::button(el().px(8.0).py(4.0).radius(6.0).hover_fill(theme::HOVER()).child(label("Atualizar", 13.0, theme::ACCENT())), Some(Message::RefreshSources(true)));
+        let actions = row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .justify_end()
+            .child(theme::secondary("Cancelar", theme::ACCENT(), Message::CloseWizard))
+            .child(theme::primary("Compartilhar", self.options(profile).is_some().then_some(Message::StartShare)));
+        col()
+            .w_full()
+            .h_full()
+            .gap(8.0)
+            .child(label("Compartilhamento de tela", 12.0, theme::DIM()))
+            .child(strong("Preparar compartilhamento", 20.0, theme::TEXT()))
+            .child(label("Escolha a tela ou janela e o áudio que quer enviar.", 14.0, theme::DIM()))
+            .child(label("Setas escolhem · A liga o áudio · P muda o preset · Enter compartilha · Esc cancela", 11.0, theme::FAINT()))
+            .child(row().w_full().center_y().child(strong("O que compartilhar", 12.0, theme::TEXT()).grow(1.0)).child(refresh))
+            .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
+            .child(label(self.state(), 12.0, theme::DIM()))
+            .child(strong("O que você vai mostrar", 12.0, theme::TEXT()))
+            .child(preset)
+            .child(quality)
+            .child(audio)
+            .child(actions)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn source(id: &str, kind: SourceKind, rect: (i32, i32, i32, i32)) -> Source {
+        Source { id: id.into(), title: id.into(), hwnd: 42, pid: 7, rect, kind }
+    }
+
+    fn wizard() -> Wizard {
+        let mut w = Wizard::open();
+        w.set_sources(vec![source("window", SourceKind::Window, (10, 20, 970, 560)), source("screen", SourceKind::Screen, (-1920, 0, 0, 1440))]);
+        w
+    }
+
+    #[test]
+    fn maps_sources_to_screen_options() {
+        let mut w = wizard();
+        assert!(w.options(SharePreset::Video.profile()).is_none(), "nothing picked yet");
+        w.step(1);
+        let screen = w.options(SharePreset::Video.profile()).unwrap();
+        assert_eq!(screen.source, ShareSource::Screen { left: -1920, top: 0, width: 1920, height: 1440 }, "screens come first");
+        assert_eq!(screen.height, 1080, "bitrate height capped at 1080p");
+        w.step(1);
+        let window = w.options(SharePreset::Text.profile()).unwrap();
+        assert_eq!(window.source, ShareSource::Window { hwnd: 42, pid: 7 });
+        assert_eq!((window.height, window.profile), (540, SharePreset::Text.profile()));
+    }
+
+    #[test]
+    fn audio_switch_follows_the_source_kind() {
+        let mut w = wizard();
+        w.audio = true;
+        w.step(1);
+        assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::Computer);
+        w.step(1);
+        assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::Application);
+        w.audio = false;
+        assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::None);
+    }
+
+    #[test]
+    fn refresh_keeps_the_pick_and_only_new_sources_need_thumbnails() {
+        let mut w = wizard();
+        w.select("window");
+        w.thumbs.insert("screen".into(), None);
+        w.thumbs.insert("window".into(), None);
+        let fresh = w.set_sources(vec![source("screen", SourceKind::Screen, (0, 0, 1, 1)), source("window", SourceKind::Window, (0, 0, 1, 1)), source("new", SourceKind::Window, (0, 0, 1, 1))]);
+        assert_eq!(fresh.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["new"]);
+        assert_eq!(w.selected.as_ref().map(|s| s.id.as_str()), Some("window"));
+        w.set_sources(vec![source("screen", SourceKind::Screen, (0, 0, 1, 1))]);
+        assert!(w.selected.is_none(), "a closed window can no longer be chosen");
+    }
+}

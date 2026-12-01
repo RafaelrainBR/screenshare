@@ -1441,9 +1441,23 @@ dependencies = [
 name = "desktop-rune"
 version = "0.1.0"
 dependencies = [
+ "arboard",
+ "desktop-capture",
  "desktop-native",
+ "image",
+ "libc",
+ "rand 0.9.5",
+ "reqwest 0.13.5",
  "resvg",
+ "ring",
  "rune",
+ "sentry",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tray-icon",
+ "windows",
 ]
 
 [[package]]
