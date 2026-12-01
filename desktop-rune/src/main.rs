@@ -107,12 +107,16 @@ fn poll(app: &mut App, _: f64, tx: &mut Tx) -> bool {
     if app.compact && app.visible && !headless && !window::focused() {
         messages.push(Message::PanelBlur);
     }
-    let changed = !messages.is_empty();
+    let mut changed = !messages.is_empty();
     for message in messages {
         dispatch(app, message, tx);
     }
+    let video = app::video_playing(app);
+    if video && due(&mut app.timers.frames, Duration::from_millis(16)) {
+        changed |= app::take_frames(app);
+    }
     if !headless {
-        tx.wake_after(if app.running.is_some() { tick } else { Duration::from_millis(100) });
+        tx.wake_after(if video { Duration::from_millis(16) } else if app.running.is_some() { tick } else { Duration::from_millis(100) });
     }
     changed
 }

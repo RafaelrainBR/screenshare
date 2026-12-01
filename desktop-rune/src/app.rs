@@ -396,6 +396,7 @@ pub struct Timers {
     pub update: Option<Instant>,
     pub follow: Option<Instant>,
     pub sources: Option<Instant>,
+    pub frames: Option<Instant>,
 }
 
 pub const NAME_INPUT: &str = "name-input";
@@ -1351,27 +1352,6 @@ fn tick(app: &mut App) -> Task {
     }
     let Some(running) = &app.running else { return Task::none() };
     let view = &app.view;
-    // Take the newest frames off the surface; the tiles keep them until a newer one arrives.
-    let frames: Vec<_> = {
-        let mut surface = running.surface.lock().unwrap();
-        let latest = std::mem::take(&mut surface.latest);
-        latest
-            .into_iter()
-            .filter_map(|((peer, track), snapshot)| {
-                // Our own capture shows under our socket id, like the web local tile.
-                let local = match peer.as_str() {
-                    LOCAL_SCREEN => Some(false),
-                    LOCAL_CAMERA => Some(true),
-                    _ => None,
-                };
-                if let Some(camera) = local {
-                    return Some(((view.local_socket_id.clone()?, camera), snapshot));
-                }
-                let camera = surface.kind(&peer, &track, view.screen_sharers.contains(&peer), view.camera_sharers.contains(&peer))?;
-                Some(((peer, camera), snapshot))
-            })
-            .collect()
-    };
     // A video that stopped keeps its last frame a moment, fading out in its slot (ui::motion::LEAVE).
     app.tiles.retain(|key, tile| {
         if is_shared(view, key) {
@@ -1406,19 +1386,53 @@ fn tick(app: &mut App) -> Task {
     let windowed = if app.fullscreen.as_ref().is_some_and(|key| !is_shared(view, key)) { set_fullscreen(app, None) } else { Task::none() };
     // A share that ended takes its floating window back to the room.
     let windowed = if app.floating.as_ref().is_some_and(|key| !is_shared(&app.view, key)) { windowed.chain(set_floating(app, None)) } else { windowed };
-    // Only the newest frame per tile is kept; its surface uploads it when the window draws.
     let tiles = &app.tiles;
     app.quality.drawn.retain(|key, _| tiles.contains_key(key));
+    take_frames(app);
+    unfocus.chain(windowed)
+}
+
+/// The newest frames onto their tiles' surfaces, which redraw the window themselves: true only
+/// when a tile got its first frame, the one change the view has to be rebuilt for. Runs at 60 Hz
+/// while a video plays, apart from `tick`, so a playing video doesn't rebuild the room 60 times a second.
+pub fn take_frames(app: &mut App) -> bool {
+    let Some(running) = &app.running else { return false };
+    let view = &app.view;
+    let now = Instant::now();
+    // Take the newest frames off the surface; the tiles keep them until a newer one arrives.
+    let frames: Vec<_> = {
+        let mut surface = running.surface.lock().unwrap();
+        let latest = std::mem::take(&mut surface.latest);
+        latest
+            .into_iter()
+            .filter_map(|((peer, track), snapshot)| {
+                // Our own capture shows under our socket id, like the web local tile.
+                let local = match peer.as_str() {
+                    LOCAL_SCREEN => Some(false),
+                    LOCAL_CAMERA => Some(true),
+                    _ => None,
+                };
+                if let Some(camera) = local {
+                    return Some(((view.local_socket_id.clone()?, camera), snapshot));
+                }
+                let camera = surface.kind(&peer, &track, view.screen_sharers.contains(&peer), view.camera_sharers.contains(&peer))?;
+                Some(((peer, camera), snapshot))
+            })
+            .collect()
+    };
+    // Only the newest frame per tile is kept; its surface uploads it when the window draws.
+    let mut first = false;
     for (key, snapshot) in frames {
         *app.quality.drawn.entry(key.clone()).or_default() += 1.0;
         app.sent += 1;
         let tile = app.tiles.entry(key).or_default();
         tile.shown_at.get_or_insert(now);
+        first |= !tile.has_frame;
         tile.has_frame = true;
         tile.version = app.sent;
         ui::video::push(&tile.surface, &snapshot, tile.version);
     }
-    unfocus.chain(windowed)
+    first
 }
 
 /// The web's Picture-in-Picture: the room window itself shrinks to `key`'s video, on top of other
@@ -1717,9 +1731,12 @@ fn start(room: String, name: String) -> Running {
 /// How often the session view is read: every frame while a video plays in a shown room or
 /// something moves, else 10 times a second (the iced subscription's 16 and 100 ms).
 pub fn tick_every(app: &App) -> Duration {
-    let video = !app.tiles.is_empty() && app.visible && !app.compact;
-    let fast = video || (app.visible && animating(app));
-    Duration::from_millis(if fast { 16 } else { 100 })
+    Duration::from_millis(if app.visible && animating(app) { 16 } else { 100 })
+}
+
+/// A video shows in the room window, so its frames are taken at 60 Hz (iced's fast tick).
+pub fn video_playing(app: &App) -> bool {
+    !app.tiles.is_empty() && app.visible && !app.compact
 }
 
 #[cfg(test)]

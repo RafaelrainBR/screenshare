@@ -17,10 +17,13 @@ pub fn nv12(frame: &VideoFrameSnapshot) -> Option<ByteFrame> {
         return None;
     }
     let y = if stride == w { frame.y[..w * h].to_vec() } else { frame.y.chunks(stride).take(h).flat_map(|line| &line[..w]).copied().collect() };
-    let mut uv = Vec::with_capacity(w * h / 2);
-    for row in 0..h / 2 {
+    let mut uv = vec![0; w * h / 2];
+    for (row, line) in uv.chunks_exact_mut(w).enumerate() {
         let (u, v) = (&frame.u[row * chroma_stride..][..w / 2], &frame.v[row * chroma_stride..][..w / 2]);
-        uv.extend(u.iter().zip(v).flat_map(|(u, v)| [*u, *v]));
+        for ((pair, u), v) in line.chunks_exact_mut(2).zip(u).zip(v) {
+            pair[0] = *u;
+            pair[1] = *v;
+        }
     }
     // libwebrtc's I420 is BT.601 limited range, as the iced shader read it.
     Some(ByteFrame { width, height, format: Format::Nv12Video, color: ColorInfo { matrix: Matrix::Bt601, transfer: Transfer::Srgb }, planes: [y, uv] })
@@ -41,4 +44,16 @@ fn odd_frames_crop_to_even_nv12() {
     assert_eq!(nv12.planes[1], [10, 20]);
     let tiny = VideoFrameSnapshot { width: 1, height: 1, y: vec![0], u: vec![0], v: vec![0], peer_id: String::new(), track_id: String::new() };
     assert!(super::video::nv12(&tiny).is_none(), "a 1×1 frame has nothing to show");
+}
+
+#[test]
+#[ignore]
+fn nv12_cost_1080p() {
+    let (w, h) = (1920u32, 1080u32);
+    let frame = VideoFrameSnapshot { width: w, height: h, y: vec![1; (w * h) as usize], u: vec![2; (w * h / 4) as usize], v: vec![3; (w * h / 4) as usize], peer_id: String::new(), track_id: String::new() };
+    let start = std::time::Instant::now();
+    for _ in 0..120 {
+        std::hint::black_box(nv12(&frame));
+    }
+    eprintln!("nv12 1080p: {:?} per frame", start.elapsed() / 120);
 }

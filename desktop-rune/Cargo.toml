@@ -9,7 +9,9 @@ publish = false
 [workspace]
 
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+# Without Rune's bundled Inter (the app registers Barlow), spellcheck dictionaries and Ogg audio,
+# which the iced app never had: a smaller exe.
+rune = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8", default-features = false, features = ["accessibility", "dbus", "metal-backend", "png", "svg", "wayland-csd-title"] }
 resvg = "0.45.1"
 # The engine (session, capture, WebRTC) without the iced app.
 desktop-native = { path = "../desktop-native", default-features = false }
@@ -47,4 +49,5 @@ accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "794
 accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
 
 [profile.release]
-debug = false
+# As desktop-native: file and line numbers in Sentry stack traces, from the PDB.
+debug = "line-tables-only"

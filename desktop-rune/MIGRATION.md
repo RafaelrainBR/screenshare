@@ -11,8 +11,8 @@ Este arquivo é o estado do loop: cada iteração lê, avança uma fatia e atual
   - [x] `.exe` release do protótipo (barra que troca o modo ao vivo).
   - [x] Escolha do usuário (01/12/2026): **`DirectWrite`**, definido só em `smoothing()` (`src/main.rs`).
 - [ ] 2. Medição de viabilidade
-  - [ ] CPU desenhando vídeo 1080p60 recebido (iced × Rune, mesmo vídeo sintético)
-  - [ ] Tamanho do executável release (limite: iced + 10 MB)
+  - [x] CPU desenhando vídeo 1080p60 recebido (iced × Rune, mesmo vídeo sintético)
+  - [x] Tamanho do executável release (limite: iced + 10 MB)
   - [ ] Windows 10 sem GPU dedicada (WARP / renderizador de software)
   - [ ] Bandeja, `screenshare://`, instância única, autostart, updater
 - [x] 3. Casca do app (janela, estado, motor, tick, bandeja, protocolo, updater; entrar numa sala real)
@@ -40,7 +40,17 @@ bandeja/protocolo/instância única/updater; depois a página iced × Rune de to
 | Medida | iced | Rune | Observação |
 |---|---|---|---|
 | Executável release (protótipo, sem motor) | — | 27,6 MB | só a UI |
-| Executável publicado (v1.0.9, portátil) | 45,9 MB | — | iced + motor; o Rune com motor mede depois da ligação |
+| Executável publicado (v1.0.9, portátil) | 45,9 MB | — | build do CI |
+| Executável release local, mesmo perfil (`line-tables-only`) | 42,1 MB | 52,0 MB | +9,9 MB; sem Inter embutida, hunspell e Ogg do Rune |
+| CPU, sala com vídeo 1080p60 recebido (média de 3 rodadas alternadas) | ~12,2 % | ~9,9 % | % de um núcleo; os dois a ~60 quadros/s |
+| Custo por quadro do Rune (update + encode) | — | 0,65 + 0,65 ms | era 2,1 + 1,5 ms com o tick a 60 Hz |
+| Conversão I420 → NV12 1080p (CPU) | — | 0,49 ms | `nv12_cost_1080p`, teste ignorado |
+
+Como medir (local, fora do commit): os dois apps num modo `SS_BENCH` que abre a sala de exemplo e
+injeta um I420 1920×1080 a 60 Hz em `surface.latest`, lançados numa área de trabalho Win32
+escondida (`CreateDesktopW` + `STARTUPINFO.lpDesktop`, `SW_SHOWNOACTIVATE`): nada aparece na tela do
+usuário nem pega o foco. CPU por `GetProcessTimes` em 20 s após 6 s de aquecimento. A carga da
+máquina varia muito entre rodadas: compare só rodadas alternadas.
 
 ## Problemas abertos
 
@@ -69,3 +79,10 @@ bandeja/protocolo/instância única/updater; depois a página iced × Rune de to
 - Vídeo: `NativeSurface::push_bytes` com NV12 (BT.601) exige largura e altura pares; o
   conversor corta a última linha/coluna ímpar.
 - `rune::Color` é linear: os tokens sRGB do tema passam por `srgb_decode`.
+- O Rune não desenha janela coberta, minimizada ou fora da tela (`platform/win32/occlusion.rs`),
+  mas desenha numa área de trabalho escondida: é o caminho para medir sem aparecer na tela.
+- `poll` que devolve `true` reconstrói a view. O vídeo não precisa disso: `NativeSurface` acorda a
+  janela sozinho. Quadros entram a 60 Hz em `take_frames` (true só no primeiro quadro de um
+  tile); o `Tick` completo fica a 10 Hz, ou 60 Hz só enquanto há animação.
+- `rune` com `default-features = false` e as features de volta uma a uma; nada de `rune-x/feat`
+  na lista (só features do próprio `rune`).
