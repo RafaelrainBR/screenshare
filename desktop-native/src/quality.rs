@@ -14,6 +14,35 @@ const MIN_PACKETS: f64 = 60.0;
 const DROPPED_SHARE: f64 = 0.15;
 const MIN_FRAMES: f64 = 30.0;
 
+/// How long our encoder stays at its limit before a sharp share gives up resolution for motion.
+pub const EASE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// A sharp share (Vídeo) whose encoder can't keep up drops to 6 fps at full resolution, which
+/// viewers see as a frozen screen; Balanced lowers the resolution instead. Once per share, never
+/// for Texto (10 fps, sharpness is the point), and the saved profile stays as the user chose it.
+#[derive(Debug, Default)]
+pub struct Ease {
+    limited_since: Option<std::time::Instant>,
+    eased: bool,
+}
+
+impl Ease {
+    /// The profile to switch our share to, once.
+    pub fn update(&mut self, active: bool, problem: Option<Problem>, profile: crate::share::ShareProfile, now: std::time::Instant) -> Option<crate::share::ShareProfile> {
+        if !active {
+            *self = Self::default();
+            return None;
+        }
+        if self.eased || profile.priority != crate::share::SharePriority::Sharpness || profile.fps < 30 || problem != Some(Problem::SenderCpu) {
+            self.limited_since = None;
+            return None;
+        }
+        let since = *self.limited_since.get_or_insert(now);
+        self.eased = now.duration_since(since) >= EASE_AFTER;
+        self.eased.then_some(crate::share::ShareProfile { priority: crate::share::SharePriority::Balanced, ..profile })
+    }
+}
+
 /// This device in its own phrases; other people stay "PC" (the protocol does not say which).
 const DEVICE: &str = if cfg!(target_os = "android") { "celular" } else { "PC" };
 
@@ -271,6 +300,33 @@ mod tests {
         let cpu = Some(Problem::SenderCpu);
         let shown: Vec<_> = [cpu, None, cpu, cpu, None, None, None].into_iter().map(|window| signal.update(window)).collect();
         assert_eq!(shown, [None, None, None, cpu, cpu, cpu, None]);
+    }
+
+    #[test]
+    fn a_sharp_share_at_its_cpu_limit_eases_once_after_ten_seconds() {
+        use crate::share::{SharePreset, SharePriority};
+        let start = std::time::Instant::now();
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        let video = SharePreset::Video.profile();
+        let cpu = Some(Problem::SenderCpu);
+        let mut ease = Ease::default();
+        assert_eq!(ease.update(true, cpu, video, at(0)), None);
+        // A window without the problem starts the count over.
+        assert_eq!(ease.update(true, None, video, at(6)), None);
+        assert_eq!(ease.update(true, cpu, video, at(9)), None);
+        assert_eq!(ease.update(true, cpu, video, at(18)), None);
+        assert_eq!(ease.update(true, cpu, video, at(19)).map(|p| (p.fps, p.priority)), Some((30, SharePriority::Balanced)));
+        assert_eq!(ease.update(true, cpu, video, at(40)), None, "once per share");
+        // A new share may ease again.
+        assert_eq!(ease.update(false, None, video, at(41)), None);
+        assert_eq!(ease.update(true, cpu, video, at(42)), None);
+        assert!(ease.update(true, cpu, video, at(52)).is_some());
+        // Texto keeps its sharpness; Jogo is already smooth; bandwidth is not the encoder.
+        for (profile, problem) in [(SharePreset::Text.profile(), cpu), (SharePreset::Game.profile(), cpu), (video, Some(Problem::SenderBandwidth))] {
+            let mut ease = Ease::default();
+            assert_eq!(ease.update(true, problem, profile, at(0)), None);
+            assert_eq!(ease.update(true, problem, profile, at(30)), None);
+        }
     }
 
     #[test]
