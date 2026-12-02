@@ -460,3 +460,43 @@ pub fn sair(app: &App, dock_lit: bool) -> El {
     }
     screen.child(pop.pin(None, None, Some(12.0), Some(76.0)))
 }
+
+// ---------- round 3: A2 keeps the people list ----------
+
+fn room_head() -> El {
+    let copy = el().size(30.0, 30.0).center().radius(8.0).fill(theme::SURFACE_2()).border(1.0, theme::LINE()).child(theme::icon(icons::COPY, 15.0, theme::TEXT()));
+    row()
+        .w_full()
+        .h(48.0)
+        .px(14.0)
+        .gap(8.0)
+        .center_y()
+        .child(text("festa-do-cs").font(theme::mono(14.0, 600.0)).color(theme::TEXT()).grow(1.0))
+        .child(copy)
+        .child(theme::icon(icons::CHEVRON_RIGHT, 16.0, theme::DIM()))
+}
+
+/// The list in each person's colour, folding under its title.
+fn colored_people(app: &App) -> El {
+    let rows = people(app).into_iter().fold(col().w_full().gap(2.0), |list, (name, me, muted, speaking)| {
+        let mut glyphs = row().gap(6.0).center_y();
+        if name == "Bruno Lima" {
+            glyphs = glyphs.child(theme::icon(icons::SCREEN, 15.0, theme::GREEN()));
+        }
+        if muted {
+            glyphs = glyphs.child(theme::icon(icons::MIC_OFF, 15.0, theme::RED()));
+        }
+        list.child(row().w_full().px(6.0).py(4.0).gap(10.0).center_y().radius(8.0).child(avatar(name, 28.0, speaking)).child(label(if me { "Você" } else { name }, 13.0, if speaking { theme::GREEN() } else { theme::TEXT() }).nowrap().truncate().grow(1.0).w(0.0)).child(glyphs))
+    });
+    let title = row().w_full().px(6.0).center_y().child(label(format!("Na sala · {}", app.view.participants.len()), 12.0, theme::DIM()).grow(1.0)).child(theme::icon(icons::CHEVRON_UP, 14.0, theme::DIM()));
+    col().w_full().padding(8.0).gap(6.0).child(title).child(rows)
+}
+
+/// A2 with the vertical list back: `colored` draws it in the people's colours, else as today.
+pub fn sala_a2_list(app: &App, colored: bool) -> El {
+    let list = if colored { colored_people(app) } else { room::people(app) };
+    let head = col().w_full().child(room_head()).child(theme::rule()).child(list);
+    let left = col().grow(1.0).w(0.0).h_full().padding(14.0).gap(12.0).child(el().w_full().grow(1.0).min_h(0.0).child(screen_tile(app, 14.0))).child(row().w_full().justify_center().child(rail(app, 170.0, 96.0)));
+    let body = row().w_full().grow(1.0).min_h(0.0).child(left).child(el().w(1.0).h_full().fill(theme::LINE())).child(chat_column_head(app, 300.0, head));
+    col().w_full().h_full().fill(theme::BG()).child(body).child(theme::rule()).child(dock_bar())
+}

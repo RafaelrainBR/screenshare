@@ -109,6 +109,14 @@ pub const SCENES: &[(&str, fn(&mut App))] = &[
         app::sample_video(app);
         pick(Some("r2-sala-a1"), 0);
     }),
+    ("r3-sala-a2-hoje", |app| {
+        app::sample_video(app);
+        pick(Some("r3-sala-a2-hoje"), 0);
+    }),
+    ("r3-sala-a2-cor", |app| {
+        app::sample_video(app);
+        pick(Some("r3-sala-a2-cor"), 0);
+    }),
     ("r2-sala-a2", |app| {
         app::sample_video(app);
         pick(Some("r2-sala-a2"), 0);
@@ -178,6 +186,8 @@ pub fn view(app: &App, logo: &rune::Pixels) -> Option<El> {
         "painel-b" => painel_b(app),
         "r2-sala-a1" => r2::sala_a1(app),
         "r2-sala-a2" => r2::sala_a2(app),
+        "r3-sala-a2-hoje" => r2::sala_a2_list(app, false),
+        "r3-sala-a2-cor" => r2::sala_a2_list(app, true),
         "r2-sala-c1" => r2::sala_c(app, r2::Focus::Moving),
         "r2-sala-c2" => r2::sala_c(app, r2::Focus::Resting),
         "r2-sala-c3" => r2::sala_c(app, r2::Focus::Chat),

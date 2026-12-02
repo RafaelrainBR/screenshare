@@ -428,7 +428,7 @@ pub(crate) fn options_menu(app: &App, peer: &str, camera: Option<bool>) -> El {
 }
 
 /// "Na sala" (the web's .room-people): you first, then the server's order, which never shuffles while people talk.
-fn people(app: &App) -> El {
+pub(crate) fn people(app: &App) -> El {
     let local = app.view.local_socket_id.as_deref();
     let mut ordered: Vec<&Participant> = app.view.participants.iter().collect();
     ordered.sort_by_key(|p| Some(p.socket_id.as_str()) != local);
