@@ -152,6 +152,22 @@ pub fn modal(content: El) -> El {
     content.fill(SURFACE()).radius(13.0).border(1.0, LINE_2())
 }
 
+/// A dialog: an icon in its colour, a short title, the why, and buttons named after what they do.
+pub fn dialog(paths: &[&str], color: Color, title: &str, body: &str, actions: El) -> El {
+    col()
+        .w(420.0)
+        .padding(24.0)
+        .gap(12.0)
+        .radius(16.0)
+        .fill(SURFACE())
+        .border(1.0, LINE_2())
+        .shadow(10.0, 30.0, Color::BLACK.alpha(0.45))
+        .child(el().size(44.0, 44.0).center().radius(22.0).fill(color.alpha(0.15)).child(icon(paths, 22.0, color)))
+        .child(strong(title, 18.0, TEXT()))
+        .child(label(body, 14.0, DIM()).wrap().shrink())
+        .child(row().w_full().pt(8.0).gap(8.0).justify_end().child(actions))
+}
+
 /// .modal-backdrop: 68% black over the window, `shown` 0 to 1 while it fades in; nothing behind
 /// it takes clicks or keys.
 pub fn backdrop(shown: f32) -> El {

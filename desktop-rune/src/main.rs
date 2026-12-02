@@ -148,7 +148,7 @@ fn view(app: &App, _: &mut Cx<App>) -> El {
     };
     let mut root = el().w_full().h_full().fill(theme::BG()).on_layout(|app: &mut App, rect: [f32; 4]| app.size = (rect[2], rect[3])).child(screen.w_full().h_full());
     if let Some(draft) = &app.feedback {
-        root = root.child(feedback::view(draft));
+        root = root.child(feedback::view(draft, app.feedback_reason));
     }
     root
 }
@@ -221,7 +221,11 @@ const SCENES: &[(&str, fn(&mut App))] = &[
         app::sample_room(app);
         app.confirm_leave = true;
     }),
-    ("feedback", |app| app.feedback = Some(rune::TextEdit::new(""))),
+    ("feedback", |app| {
+        app::sample_video(app);
+        app.feedback = Some(rune::TextEdit::new(""));
+        app.feedback_reason = Some(0);
+    }),
     ("panel", |app| {
         app::sample_room(app);
         app.compact = true;

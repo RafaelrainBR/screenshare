@@ -81,6 +81,8 @@ pub enum Message {
     /// "Algo deu errado?": opens the form (true) or closes it (false).
     Feedback(bool),
     SendFeedback,
+    /// A ready reason in "Algo deu errado?", picked or (again) cleared.
+    FeedbackReason(usize),
     /// "Silenciar áudio para você": volume to 0 and back; true for the audio of that peer's screen.
     TogglePeerMute(String, bool),
     /// "Volume para você", 0..=100: (peer, screen audio, percent).
@@ -324,6 +326,8 @@ pub struct App {
     pub notice: Option<(String, Instant, Tone)>,
     /// The open "Algo deu errado?" form and its text.
     pub feedback: Option<TextEdit>,
+    /// The ready reason picked in the feedback sheet (ui::feedback::REASONS).
+    pub feedback_reason: Option<usize>,
     /// "Por que está travando?": what each screen tile shows (desktop_native::quality).
     pub quality: Quality,
     /// Errors already toasted, so the same ones do not come back every tick.
@@ -973,16 +977,28 @@ pub fn update(app: &mut App, message: Message) -> Task {
             app.cursor_moved = Some(Instant::now());
         }
         Message::Explain(text) => app.notice = Some((text, Instant::now(), Tone::Info)),
+        Message::FeedbackReason(i) => app.feedback_reason = (app.feedback_reason != Some(i)).then_some(i),
         Message::Feedback(open) => {
             let opening = app.feedback.is_none() && open;
+            if opening || !open {
+                app.feedback_reason = None;
+            }
             app.feedback = open.then(|| app.feedback.take().unwrap_or_default());
             if opening {
                 return Task::focus(ui::feedback::INPUT);
             }
         }
         Message::SendFeedback => {
-            let Some(text) = app.feedback.as_ref().map(|draft| draft.text.trim().to_owned()).filter(|text| !text.is_empty()) else { return Task::focus(ui::feedback::INPUT) };
+            let typed = app.feedback.as_ref().map(|draft| draft.text.trim().to_owned()).unwrap_or_default();
+            let reason = app.feedback_reason.and_then(|i| ui::feedback::REASONS.get(i));
+            let text = match (reason, typed.is_empty()) {
+                (None, true) => return Task::focus(ui::feedback::INPUT),
+                (None, false) => typed,
+                (Some(reason), true) => (*reason).to_owned(),
+                (Some(reason), false) => format!("{reason}: {typed}"),
+            };
             app.feedback = None;
+            app.feedback_reason = None;
             let sent = telemetry::send_feedback(&text);
             app.notice = Some((if sent { "Obrigado! Recebemos seu relato." } else { "Esta versão não envia relatos. Use a pasta de logs." }.into(), Instant::now(), if sent { Tone::Done } else { Tone::Warn }));
         }

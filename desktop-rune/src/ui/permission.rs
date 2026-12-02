@@ -1,8 +1,8 @@
 //! #permission-recovery: when the camera or the microphone fails, say why and offer a retry and the
 //! system privacy page (desktop-native/src/ui/permission.rs).
-use rune::{El, col, row};
+use rune::{El, row};
 
-use super::theme::{self, label, strong};
+use super::theme;
 use crate::app::Message;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,20 +59,10 @@ pub fn plain(error: &str) -> &str {
 pub fn view(help: &'static str) -> El {
     let actions = row()
         .gap(8.0)
-        .child(theme::primary("Tentar novamente", Some(Message::PermissionRetry)))
-        .child(theme::secondary("Abrir configurações", theme::DIM(), Message::PermissionSettings))
-        .child(theme::secondary("Depois", theme::DIM(), Message::PermissionClose));
-    col()
-        .key("permission-recovery")
-        .padding(24.0)
-        .gap(12.0)
-        .max_w(420.0)
-        .fill(theme::SURFACE())
-        .radius(14.0)
-        .border(1.0, theme::LINE())
-        .child(strong("Permissão necessária", 21.0, theme::TEXT()))
-        .child(label(help, 14.0, theme::TEXT()).wrap().shrink())
-        .child(actions)
+        .child(theme::secondary("Depois", theme::DIM(), Message::PermissionClose))
+        .child(theme::secondary("Abrir configurações", theme::TEXT(), Message::PermissionSettings))
+        .child(theme::primary("Tentar novamente", Some(Message::PermissionRetry)));
+    theme::dialog(super::icons::WARNING, theme::AMBER(), "Permissão necessária", help, actions).key("permission-recovery")
 }
 
 #[cfg(test)]
