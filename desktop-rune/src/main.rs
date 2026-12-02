@@ -196,6 +196,13 @@ const SCENES: &[(&str, fn(&mut App))] = &[
         app::sample_room(app);
         app.device_picker = Some(ui::dock::Picker::Output);
     }),
+    ("dock-mic", |app| {
+        app::sample_room_with(app, |view| {
+            view.microphone_enabled = true;
+            view.local_level = 0.12;
+        });
+        app.device_picker = Some(ui::dock::Picker::Microphone);
+    }),
     ("peer-menu", |app| {
         app::sample_room(app);
         app.menu_at = Some((700.0, 300.0));

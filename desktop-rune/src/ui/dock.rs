@@ -150,9 +150,9 @@ pub fn view(app: &App) -> El {
 pub fn popover(app: &App) -> Option<El> {
     let (group_x, width, close) = match (app.share_menu, app.device_picker) {
         (Some(_), _) => (SHARE_X, 290.0, Message::ShareMenu(None)),
-        (None, Some(Picker::Camera)) => (CAMERA_X, 260.0, Message::DevicePicker(None)),
-        (None, Some(Picker::Microphone)) => (MIC_X, 260.0, Message::DevicePicker(None)),
-        (None, Some(Picker::Output)) => (OUTPUT_X, 260.0, Message::DevicePicker(None)),
+        (None, Some(Picker::Camera)) => (CAMERA_X, PICKER_W, Message::DevicePicker(None)),
+        (None, Some(Picker::Microphone)) => (MIC_X, PICKER_W, Message::DevicePicker(None)),
+        (None, Some(Picker::Output)) => (OUTPUT_X, PICKER_W, Message::DevicePicker(None)),
         (None, None) => return None,
     };
     let panel = match (app.share_menu, app.device_picker) {
@@ -179,7 +179,7 @@ fn device_panel(app: &App, picker: Picker) -> El {
         Picker::Microphone => ("Microfone", &view.audio_inputs, &app.mic_device),
         Picker::Output => ("Saída de áudio", &view.audio_outputs, &app.output_device),
     };
-    let mut rows = col().w_full().gap(2.0).child(strong(title, 14.0, theme::TEXT()));
+    let mut rows = col().w_full().gap(2.0).child(el().px(8.0).py(6.0).child(strong(title, 14.0, theme::TEXT())));
     for room::Device(id, name) in room::devices(list) {
         let checked = &id == chosen;
         let pick = match picker {
@@ -187,7 +187,19 @@ fn device_panel(app: &App, picker: Picker) -> El {
             Picker::Microphone => Message::MicDevice(id),
             Picker::Output => Message::OutputDevice(id),
         };
-        rows = rows.child(theme::check_row(name, 14.0, checked, pick));
+        // The choice as a radio, its row lit.
+        let radio = el().size(16.0, 16.0).radius(8.0).border(if checked { 5.0 } else { 1.5 }, if checked { theme::ACCENT() } else { theme::LINE_2() });
+        let line = row().w_full().px(8.0).py(8.0).gap(10.0).center_y().radius(8.0).fill(if checked { theme::SURFACE_2() } else { rune::Color::TRANSPARENT }).hover_fill(theme::HOVER());
+        rows = rows.child(theme::button(line.child(radio).child(label(name, 13.0, theme::TEXT()).nowrap().truncate().grow(1.0).w(0.0)), Some(pick)));
+    }
+    // "Is my microphone working?": the level now, while it is on.
+    if matches!(picker, Picker::Microphone) {
+        let caption = if view.microphone_enabled { "Nível agora" } else { "Ligue o microfone para ver o nível" };
+        let mut meter = col().w_full().px(8.0).pt(10.0).pb(6.0).gap(6.0).child(label(caption, 11.0, theme::FAINT()));
+        if view.microphone_enabled {
+            meter = meter.child(level_meter(view.local_level));
+        }
+        rows = rows.child(meter);
     }
     // The web's .sound-option, under the outputs, and #usage-metrics-option where the build reports.
     if matches!(picker, Picker::Output) {
@@ -196,5 +208,13 @@ fn device_panel(app: &App, picker: Picker) -> El {
             rows = rows.child(theme::toggle_row("Enviar estatísticas de uso anônimas", 13.0, app.metrics_on, Message::ToggleMetrics));
         }
     }
-    theme::modal(col().w(260.0).padding(10.0).child(rows))
+    theme::modal(col().w(PICKER_W).padding(8.0).child(rows))
 }
+
+/// 24 bars lit up to the level; `audioLevel` is linear, so its square root reads closer to loudness.
+fn level_meter(level: f64) -> El {
+    let lit = ((level.clamp(0.0, 1.0).sqrt() * 1.6).min(1.0) * 24.0).round() as usize;
+    (0..24).fold(row().w_full().gap(2.0), |bars, i| bars.child(el().grow(1.0).w(0.0).h(10.0).radius(2.0).fill(if i < lit { theme::GREEN() } else { theme::LINE() })))
+}
+
+const PICKER_W: f32 = 280.0;

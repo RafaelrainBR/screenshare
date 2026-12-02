@@ -475,6 +475,11 @@ pub fn sample() -> App {
 
 /// A room with three people and a short chat, connected to nothing.
 pub fn sample_room(app: &mut App) {
+    sample_room_with(app, |_| {});
+}
+
+/// The sample room with its session view changed by `adjust` (the view is read back from the session).
+pub fn sample_room_with(app: &mut App, adjust: impl FnOnce(&mut SessionView)) {
     use desktop_native::session::{ChatMessage, Participant};
     let person = |id: &str, name: &str, muted: bool| Participant { socket_id: id.into(), username: name.into(), is_muted: muted, ..Default::default() };
     let message = |id: Option<&str>, name: &str, text: &str, minute: i64| ChatMessage {
@@ -493,8 +498,11 @@ pub fn sample_room(app: &mut App) {
         output_enabled: true,
         devices_loaded: true,
         audio_outputs: vec![desktop_native::session::AudioDevice { id: "1".into(), label: "Alto-falantes (Realtek)".into() }],
+        audio_inputs: vec![desktop_native::session::AudioDevice { id: "m1".into(), label: "Microfone (HyperX Cloud II)".into() }, desktop_native::session::AudioDevice { id: "m2".into(), label: "Microfone (Realtek)".into() }],
         ..Default::default()
     };
+    let mut view = view;
+    adjust(&mut view);
     let (chat, _) = channel();
     let (screen, _) = channel();
     let (camera, _) = channel();
