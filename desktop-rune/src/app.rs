@@ -46,6 +46,10 @@ pub enum Message {
     PickRoom(String),
     /// "Criar sala privada": a 128-bit code nobody guesses, only shared by link.
     PrivateRoom,
+    /// A new room with a fresh short code.
+    NewRoom,
+    /// The profile on the join screen, opened or done.
+    EditProfile(bool),
     ToggleFavoriteRoom(String),
     /// The tray's "Compartilhar de novo": a fresh listing, to find the same source again.
     ShareAgain(Vec<desktop_native::sources::Source>),
@@ -328,6 +332,8 @@ pub struct App {
     pub feedback: Option<TextEdit>,
     /// The ready reason picked in the feedback sheet (ui::feedback::REASONS).
     pub feedback_reason: Option<usize>,
+    /// The join screen shows the profile (the name) instead of the greeting.
+    pub editing_profile: bool,
     /// "Por que está travando?": what each screen tile shows (desktop_native::quality).
     pub quality: Quality,
     /// Errors already toasted, so the same ones do not come back every tick.
@@ -697,6 +703,16 @@ pub fn update(app: &mut App, message: Message) -> Task {
         Message::PrivateRoom => {
             app.room = TextEdit::new(format!("{:032x}", rand::random::<u128>()));
             return update(app, Message::Join);
+        }
+        Message::NewRoom => {
+            app.room = TextEdit::new("");
+            return update(app, Message::Join);
+        }
+        Message::EditProfile(open) => {
+            app.editing_profile = open && !app.rooms.is_empty();
+            if open {
+                return Task::focus(NAME_INPUT);
+            }
         }
         Message::PickRoom(id) => {
             app.room = TextEdit::new(id);

@@ -186,6 +186,11 @@ fn smoothing() -> FontSmoothing {
 /// `--snap x.png --scene <name>` (debug builds): every screen with made-up people and sources.
 const SCENES: &[(&str, fn(&mut App))] = &[
     ("join", |_| {}),
+    ("join-first", |app| {
+        app.rooms.clear();
+        app.name = rune::TextEdit::new("");
+    }),
+    ("join-profile", |app| app.editing_profile = true),
     ("room", app::sample_room),
     ("room-video", app::sample_video),
     ("dock-share-menu", |app| {
