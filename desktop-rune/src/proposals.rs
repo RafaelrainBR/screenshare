@@ -10,6 +10,8 @@ use crate::app::{self, App};
 use crate::ui::theme::{self, label, strong};
 use crate::ui::{icons, room};
 
+mod r2;
+
 static CURRENT: Mutex<Option<&'static str>> = Mutex::new(None);
 
 /// Picks the mockup (None draws the real screen) and the palette: 0 current, 1 neutral, 2 light.
@@ -19,104 +21,133 @@ fn pick(name: Option<&'static str>, palette: usize) {
 }
 
 pub const SCENES: &[(&str, fn(&mut App))] = &[
-    // Theme: the real screens with another palette.
-    ("p-tema-neutro-sala", |app| {
-        app::sample_video(app);
-        pick(None, 1);
-    }),
-    ("p-tema-neutro-entrada", |_| pick(None, 1)),
-    ("p-tema-claro-sala", |app| {
-        app::sample_video(app);
-        pick(None, 2);
-    }),
-    ("p-tema-claro-entrada", |_| pick(None, 2)),
-    ("p-tema-claro-painel", |app| {
-        app::sample_room(app);
-        app.compact = true;
-        pick(None, 2);
-    }),
     ("p-sala-a", |app| {
         app::sample_video(app);
-        pick(Some("sala-a"), 1);
+        pick(Some("sala-a"), 0);
     }),
     ("p-sala-b", |app| {
         app::sample_video(app);
-        pick(Some("sala-b"), 1);
+        pick(Some("sala-b"), 0);
     }),
     ("p-sala-c", |app| {
         app::sample_video(app);
-        pick(Some("sala-c"), 1);
+        pick(Some("sala-c"), 0);
     }),
     ("p-dock-a", |app| {
         app::sample_room(app);
-        pick(Some("dock-a"), 1);
+        pick(Some("dock-a"), 0);
     }),
     ("p-dock-b", |app| {
         app::sample_room(app);
-        pick(Some("dock-b"), 1);
+        pick(Some("dock-b"), 0);
     }),
     ("p-dock-c", |app| {
         app::sample_room(app);
-        pick(Some("dock-c"), 1);
+        pick(Some("dock-c"), 0);
     }),
     ("p-pessoas-a", |app| {
         app::sample_room(app);
-        pick(Some("pessoas-a"), 1);
+        pick(Some("pessoas-a"), 0);
     }),
     ("p-pessoas-b", |app| {
         app::sample_room(app);
-        pick(Some("pessoas-b"), 1);
+        pick(Some("pessoas-b"), 0);
     }),
     ("p-menu-a", |app| {
         app::sample_video(app);
-        pick(Some("menu-a"), 1);
+        pick(Some("menu-a"), 0);
     }),
     ("p-menu-b", |app| {
         app::sample_video(app);
-        pick(Some("menu-b"), 1);
+        pick(Some("menu-b"), 0);
     }),
     ("p-menu-c", |app| {
         app::sample_video(app);
-        pick(Some("menu-c"), 1);
+        pick(Some("menu-c"), 0);
     }),
     ("p-aviso-a", |app| {
         app::sample_video(app);
-        pick(Some("aviso-a"), 1);
+        pick(Some("aviso-a"), 0);
     }),
     ("p-aviso-b", |app| {
         app::sample_video(app);
-        pick(Some("aviso-b"), 1);
+        pick(Some("aviso-b"), 0);
     }),
     ("p-dialogo-a", |app| {
         app::sample_video(app);
-        pick(Some("dialogo-a"), 1);
+        pick(Some("dialogo-a"), 0);
     }),
     ("p-dialogo-b", |app| {
         app::sample_video(app);
-        pick(Some("dialogo-b"), 1);
+        pick(Some("dialogo-b"), 0);
     }),
     ("p-dialogo-c", |app| {
         app::sample_video(app);
-        pick(Some("dialogo-c"), 1);
+        pick(Some("dialogo-c"), 0);
     }),
-    ("p-entrada-a", |_| pick(Some("entrada-a"), 1)),
-    ("p-entrada-b", |_| pick(Some("entrada-b"), 1)),
-    ("p-entrada-c", |_| pick(Some("entrada-c"), 1)),
+    ("p-entrada-a", |_| pick(Some("entrada-a"), 0)),
+    ("p-entrada-b", |_| pick(Some("entrada-b"), 0)),
+    ("p-entrada-c", |_| pick(Some("entrada-c"), 0)),
     ("p-assistente-a", |app| {
         app::sample_room(app);
-        pick(Some("assistente-a"), 1);
+        pick(Some("assistente-a"), 0);
     }),
     ("p-assistente-b", |app| {
         app::sample_room(app);
-        pick(Some("assistente-b"), 1);
+        pick(Some("assistente-b"), 0);
     }),
     ("p-painel-a", |app| {
         app::sample_room(app);
-        pick(Some("painel-a"), 1);
+        pick(Some("painel-a"), 0);
     }),
     ("p-painel-b", |app| {
         app::sample_room(app);
-        pick(Some("painel-b"), 1);
+        pick(Some("painel-b"), 0);
+    }),
+    // Round 2 (02/12): the current palette only.
+    ("r2-sala-a1", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sala-a1"), 0);
+    }),
+    ("r2-sala-a2", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sala-a2"), 0);
+    }),
+    ("r2-sala-c1", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sala-c1"), 0);
+    }),
+    ("r2-sala-c2", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sala-c2"), 0);
+    }),
+    ("r2-sala-c3", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sala-c3"), 0);
+    }),
+    ("r2-dock-a1", |_| pick(Some("r2-dock-a1"), 0)),
+    ("r2-dock-a2", |_| pick(Some("r2-dock-a2"), 0)),
+    ("r2-entrada-c1", |_| pick(Some("r2-entrada-c1"), 0)),
+    ("r2-entrada-c2", |_| pick(Some("r2-entrada-c2"), 0)),
+    ("r2-entrada-c3", |app| {
+        app.rooms.clear();
+        pick(Some("r2-entrada-c3"), 0);
+    }),
+    ("r2-painel-b1", |app| {
+        app::sample_room(app);
+        pick(Some("r2-painel-b1"), 0);
+    }),
+    ("r2-painel-b2", |app| {
+        app::sample_room(app);
+        pick(Some("r2-painel-b2"), 0);
+    }),
+    ("r2-sair-1", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sair-1"), 0);
+    }),
+    ("r2-sair-2", |app| {
+        app::sample_video(app);
+        pick(Some("r2-sair-2"), 0);
     }),
 ];
 
@@ -145,6 +176,20 @@ pub fn view(app: &App, logo: &rune::Pixels) -> Option<El> {
         "assistente-b" => assistente_b(app),
         "painel-a" => painel_a(app),
         "painel-b" => painel_b(app),
+        "r2-sala-a1" => r2::sala_a1(app),
+        "r2-sala-a2" => r2::sala_a2(app),
+        "r2-sala-c1" => r2::sala_c(app, r2::Focus::Moving),
+        "r2-sala-c2" => r2::sala_c(app, r2::Focus::Resting),
+        "r2-sala-c3" => r2::sala_c(app, r2::Focus::Chat),
+        "r2-dock-a1" => r2::dock_states(),
+        "r2-dock-a2" => r2::dock_menu_and_compact(),
+        "r2-entrada-c1" => r2::entrada_c1(app, logo),
+        "r2-entrada-c2" => r2::entrada_c2(app, logo),
+        "r2-entrada-c3" => r2::entrada_c3(app, logo),
+        "r2-painel-b1" => r2::painel_b(app, false),
+        "r2-painel-b2" => r2::painel_b(app, true),
+        "r2-sair-1" => r2::sair(app, false),
+        "r2-sair-2" => r2::sair(app, true),
         _ => return None,
     })
 }
@@ -221,6 +266,11 @@ fn danger(caption: &str) -> El {
 
 /// The chat column without the people list and the room chip (they moved to the header).
 fn chat_column(app: &App, width: f32) -> El {
+    let head = row().w_full().h(48.0).px(14.0).center_y().child(strong("Conversa", 14.0, theme::TEXT()).grow(1.0)).child(theme::icon(icons::CHEVRON_RIGHT, 16.0, theme::DIM()));
+    chat_column_head(app, width, head)
+}
+
+fn chat_column_head(app: &App, width: f32, head: El) -> El {
     let mut messages = col().w_full().px(14.0).py(14.0).gap(14.0);
     for m in &app.view.messages {
         let own = m.sender_socket_id.as_deref() == app.view.local_socket_id.as_deref();
@@ -233,7 +283,7 @@ fn chat_column(app: &App, width: f32) -> El {
         .w(width)
         .h_full()
         .fill(theme::SURFACE())
-        .child(row().w_full().h(48.0).px(14.0).center_y().child(strong("Conversa", 14.0, theme::TEXT()).grow(1.0)).child(theme::icon(icons::CHEVRON_RIGHT, 16.0, theme::DIM())))
+        .child(head)
         .child(theme::rule())
         .child(col().w_full().grow(1.0).min_h(0.0).child(messages))
         .child(el().w_full().padding(12.0).child(composer))
