@@ -18,15 +18,24 @@ fn hex(rgb: u32) -> Color {
     Color { r: rune::color::srgb_decode(c(16)), g: rune::color::srgb_decode(c(8)), b: rune::color::srgb_decode(c(0)), a: 1.0 }
 }
 
+/// Proposals only (crate::proposals): 0 the current palette, 1 neutral dark, 2 light.
+pub static PALETTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 macro_rules! tokens {
-    ($($name:ident = $rgb:literal),* $(,)?) => { $(#[allow(non_snake_case)] pub fn $name() -> Color { hex($rgb) })* };
+    ($($name:ident = $base:literal $neutral:literal $light:literal),* $(,)?) => {
+        $(#[allow(non_snake_case)] pub fn $name() -> Color { hex([$base, $neutral, $light][PALETTE.load(std::sync::atomic::Ordering::Relaxed)]) })*
+    };
 }
 
 tokens! {
-    BG = 0x101318, SURFACE = 0x171d26, SURFACE_2 = 0x222b38, VIDEO = 0x13171e, LINE = 0x354151, LINE_2 = 0x4a586c,
-    TEXT = 0xeef2fa, DIM = 0xaab6c8, FAINT = 0x8592a6, ACCENT = 0x8eb4fa, ON_ACCENT = 0x0c1022, RED = 0xef8791,
-    RED_LINE = 0xa8525e, GREEN = 0x60c99b, HOVER = 0x2b3546, AMBER = 0xf2c46d, AMBER_LINE = 0x8a6d33,
-    OWN_BUBBLE = 0x2649cc, NOTICE = 0x2a1a21, MUTE = 0x9b3845, ACCENT_HOVER = 0xa8c5fb, DANGER = 0x9b3845,
+    BG = 0x101318 0x111214 0xf3f4f6, SURFACE = 0x171d26 0x18191c 0xffffff, SURFACE_2 = 0x222b38 0x212226 0xeceef2,
+    VIDEO = 0x13171e 0x0b0c0e 0x1b1d22, LINE = 0x354151 0x2a2c31 0xdcdfe5, LINE_2 = 0x4a586c 0x3b3e45 0xc5cad3,
+    TEXT = 0xeef2fa 0xf1f2f4 0x15181d, DIM = 0xaab6c8 0xa1a5ad 0x56606e, FAINT = 0x8592a6 0x777b84 0x7e8693,
+    ACCENT = 0x8eb4fa 0x8eb4fa 0x2f5fd0, ON_ACCENT = 0x0c1022 0x0c1022 0xffffff, RED = 0xef8791 0xf07380 0xc93545,
+    RED_LINE = 0xa8525e 0x8f3a45 0xe9a7af, GREEN = 0x60c99b 0x3ecf8e 0x16a06a, HOVER = 0x2b3546 0x2a2b30 0xe4e7ec,
+    AMBER = 0xf2c46d 0xf2c46d 0xa86f00, AMBER_LINE = 0x8a6d33 0x7a6030 0xe6c98a, OWN_BUBBLE = 0x2649cc 0x2f55c8 0x2f5fd0,
+    NOTICE = 0x2a1a21 0x1d1e21 0xfdecee, MUTE = 0x9b3845 0xd9455a 0xc93545, ACCENT_HOVER = 0xa8c5fb 0xa8c5fb 0x4a76dc,
+    DANGER = 0x9b3845 0xd9455a 0xc93545,
 }
 
 pub const RADIUS: f32 = 10.0;

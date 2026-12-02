@@ -3,6 +3,7 @@
 // Release builds are a GUI app on Windows: no console window behind it. Debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
+mod proposals;
 mod ui;
 mod window;
 // The iced app's modules without iced in them, shared as they are until the iced app goes.
@@ -137,6 +138,9 @@ fn close_request(app: &mut App, tx: &mut Tx) -> CloseResponse {
 }
 
 fn view(app: &App, _: &mut Cx<App>) -> El {
+    if let Some(mockup) = LOGO_PIXELS.with(|logo| proposals::view(app, logo)) {
+        return el().w_full().h_full().fill(theme::BG()).child(mockup.w_full().h_full());
+    }
     let screen = if app.compact {
         panel::view(app)
     } else if let Some(key) = app.floating.as_ref().filter(|_| app.running.is_some()) {
@@ -245,7 +249,7 @@ fn main() {
     }
     let spec = AppSpec {
         min_size: Some((420.0, 400.0)),
-        scenes: SCENES,
+        scenes: Box::leak(SCENES.iter().chain(proposals::SCENES).copied().collect::<Vec<_>>().into_boxed_slice()),
         fonts: &[theme::BARLOW, theme::BARLOW_BOLD],
         families: ("Barlow", "Consolas"),
         poll: Some(poll),

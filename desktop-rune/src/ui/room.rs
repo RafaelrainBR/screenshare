@@ -169,7 +169,7 @@ pub fn view(app: &App) -> El {
 }
 
 /// The conversation column (.sidebar): header, people, messages and composer in one bordered box.
-fn chat(app: &App) -> El {
+pub(crate) fn chat(app: &App) -> El {
     let local = app.view.local_socket_id.as_deref();
     // .chat: avatar, name and time over the bubble; ours on the right with the accent avatar.
     let mut messages = col().w_full().px(10.0).py(15.0).gap(16.0);
@@ -280,7 +280,7 @@ fn local_time(timestamp_ms: i64) -> String {
 }
 
 /// What a tile shows: the video once a frame came, else what it waits for.
-fn video_content(app: &App, key: &TileKey, waiting: String) -> El {
+pub(crate) fn video_content(app: &App, key: &TileKey, waiting: String) -> El {
     match app.tiles.get(key).filter(|tile| tile.has_frame) {
         _ if app.hidden_videos.contains(key) => el().w_full().h_full().center().child(label("Vídeo oculto", 14.0, theme::DIM())),
         Some(tile) => {
@@ -400,7 +400,7 @@ fn avatar_tile(p: &Participant, me: bool, speaking: f32) -> El {
 }
 
 /// #participant-context: per-viewer options for one participant, opened by ⋯.
-fn options_menu(app: &App, peer: &str, camera: Option<bool>) -> El {
+pub(crate) fn options_menu(app: &App, peer: &str, camera: Option<bool>) -> El {
     let name = app.view.participants.iter().find(|p| p.socket_id == peer).map_or("Participante", |p| p.username.as_str());
     let me = app.view.local_socket_id.as_deref() == Some(peer);
     let row_button = |caption: &str, message: Message| theme::menu_row(label(caption, 12.0, theme::TEXT()), message);
