@@ -141,6 +141,11 @@ pub enum Menu {
 /// The web note on what changes live (index.html .share-menu-note and the wizard hint).
 pub const LIVE_NOTE: &str = "FPS, prioridade e bitrate mudam durante a transmissão, sem reiniciar. Sem transmissão ativa, ficam salvos para a próxima.";
 
+/// Under every page: a change applies at once while live, or waits for the next share.
+fn note(live: bool) -> &'static str {
+    if live { "Muda na hora, sem reiniciar a transmissão." } else { "Fica salvo para a próxima tela." }
+}
+
 /// #share-picker: presets, the three fields, and the source; "Ao vivo" while sharing.
 pub fn menu(page: Menu, profile: ShareProfile, live: bool) -> El {
     let mut body = col().w_full().gap(2.0);
@@ -180,9 +185,8 @@ pub fn menu(page: Menu, profile: ShareProfile, live: bool) -> El {
             }
         }
     }
-    // .share-menu-note, above every page.
-    let note = el().px(8.0).child(label(LIVE_NOTE, 11.0, theme::DIM()).wrap().shrink());
-    theme::modal(col().w(290.0).padding(6.0).gap(6.0).child(note).child(body))
+    let note = el().px(8.0).pt(2.0).pb(4.0).child(label(note(live), 11.0, theme::FAINT()).wrap().shrink());
+    theme::modal(col().w(290.0).padding(6.0).gap(6.0).child(body).child(note))
 }
 
 #[cfg(test)]

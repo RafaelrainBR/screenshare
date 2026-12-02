@@ -7,7 +7,7 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, col, el, row, text, text_input};
 
 use super::theme::{self, glass_button, label, strong};
 use super::{dock, icons, motion};
-use crate::app::{App, Message, TileKey, awake, is_shared, speaking, volume};
+use crate::app::{App, Message, TileKey, Tone, awake, is_shared, speaking, volume};
 
 pub const CHAT_INPUT: &str = "chat-input";
 
@@ -158,11 +158,31 @@ pub fn view(app: &App) -> El {
         layers = layers.child(row().pin(Some(12.0), Some(64.0), Some(12.0), None).justify_center().child(banner));
     }
     // Floats over the top like the web .notice, without moving the layout; drops 8 px in, fades out at the end.
-    if let Some((notice, since)) = app.notice.as_ref().filter(|(_, since)| since.elapsed() < Duration::from_secs(6)) {
+    if let Some((notice, since, tone)) = app.notice.as_ref().filter(|(_, since, _)| since.elapsed() < Duration::from_secs(6)) {
         let arrived = motion::progress(*since, motion::ENTER);
         let left = Duration::from_secs(6).saturating_sub(since.elapsed()).as_secs_f32() / motion::LEAVE.as_secs_f32();
         let alpha = arrived.min(left.min(1.0));
-        let toast = el().px(15.0).py(12.0).max_w(560.0).radius(9.0).fill(theme::NOTICE()).border(1.0, theme::RED()).child(label(notice.as_str(), 12.0, theme::TEXT()).wrap().shrink());
+        // A pill coloured by what happened: green done, amber heads-up, red failed, accent for news.
+        let (paths, color) = match tone {
+            Tone::Done => (icons::CHECK, theme::GREEN()),
+            Tone::Warn => (icons::WARNING, theme::AMBER()),
+            Tone::Error => (icons::WARNING, theme::RED()),
+            Tone::Info => (icons::INFO, theme::ACCENT()),
+        };
+        let badge = el().size(26.0, 26.0).center().radius(13.0).fill(color.alpha(0.16)).child(theme::icon(paths, 15.0, color));
+        let toast = row()
+            .pl(9.0)
+            .pr(16.0)
+            .py(8.0)
+            .gap(10.0)
+            .center_y()
+            .max_w(560.0)
+            .radius(21.0)
+            .fill(theme::SURFACE())
+            .border(1.0, theme::LINE_2())
+            .shadow(8.0, 24.0, Color::BLACK.alpha(0.4))
+            .child(badge)
+            .child(label(notice.as_str(), 13.0, theme::TEXT()).wrap().shrink());
         layers = layers.child(row().pin(Some(12.0), Some(12.0 - 8.0 * (1.0 - arrived)), Some(12.0), None).justify_center().child(toast.opacity(alpha)));
     }
     layers
@@ -373,24 +393,25 @@ fn options_button(peer: &str, camera: Option<bool>) -> El {
     theme::button(square, Some(Message::PeerOptions(Some((peer.to_owned(), camera)))))
 }
 
-/// .participant-tile: initials, the speaking ring, the mute badge and the name, for someone without a video.
+/// Someone without a video: a card in their own colour with their initials, the name (and a muted
+/// mic) in a chip at the corner, a green border while they speak.
 fn avatar_tile(p: &Participant, me: bool, speaking: f32) -> El {
-    let mut circle = el().size(46.0, 46.0).center().radius(23.0).fill(theme::LINE()).border(2.0, theme::GREEN().alpha(speaking.clamp(0.0, 1.0))).child(strong(initials(&p.username), 13.0, theme::TEXT()));
+    let hue = theme::hue(&p.username);
+    let circle = el().size(42.0, 42.0).center().radius(21.0).fill(hue).child(strong(initials(&p.username), 14.0, Color::WHITE));
+    let mut chip = row().px(8.0).py(4.0).gap(5.0).center_y().max_w(150.0).radius(7.0).fill(Color::BLACK.alpha(0.55));
     if p.is_muted {
-        let mute = el().size(18.0, 18.0).center().radius(9.0).fill(theme::MUTE()).border(2.0, theme::SURFACE_2()).child(label("×", 12.0, Color::WHITE));
-        circle = circle.child(mute.pin(None, None, Some(-5.0), Some(-3.0)));
+        chip = chip.child(theme::icon(icons::MIC_OFF, 13.0, theme::RED()));
     }
-    let name = if me { format!("{} (Você)", p.username) } else { p.username.clone() };
-    let tile = col()
+    let name = if me { "Você".to_owned() } else { p.username.clone() };
+    chip = chip.child(label(name, 12.0, Color::WHITE).nowrap().truncate().shrink());
+    let tile = el()
         .key(format!("avatar-{}", p.socket_id))
         .size(168.0, 94.0)
-        .center()
-        .gap(4.0)
         .radius(theme::RADIUS)
-        .fill(theme::SURFACE_2())
-        .border(1.0, theme::LINE())
-        .child(circle)
-        .child(label(name, 11.0, theme::TEXT()).nowrap())
+        .fill(hue.mix(theme::SURFACE(), 0.7))
+        .border(if speaking > 0.0 { 2.0 } else { 1.0 }, theme::LINE().mix(theme::GREEN(), speaking.clamp(0.0, 1.0)))
+        .child(col().pin(Some(0.0), Some(0.0), Some(0.0), Some(22.0)).center().child(circle))
+        .child(chip.pin(Some(6.0), None, None, Some(6.0)))
         .child(options_button(&p.socket_id, None).pin(None, Some(5.0), Some(5.0), None));
     let peer = p.socket_id.clone();
     tile.on_secondary_press(move |app: &mut App, at: rune::PointerPress, tx: &mut rune::Tx| {

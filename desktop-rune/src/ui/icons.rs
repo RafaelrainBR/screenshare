@@ -24,3 +24,5 @@ pub const HASH: &[&str] = &["M5 9h15M4 15h15M10 3 8 21M16 3l-2 18"];
 pub const ARROW: &[&str] = &["M5 12h14M13 6l6 6-6 6"];
 pub const STAR: &str = "m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3z";
 pub const OPEN: &[&str] = &["M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"];
+pub const CHECK: &[&str] = &["M5 12l5 5L20 7"];
+pub const INFO: &[&str] = &["M12 11v6M12 7h.01"];

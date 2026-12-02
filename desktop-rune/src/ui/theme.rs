@@ -26,10 +26,17 @@ tokens! {
     BG = 0x101318, SURFACE = 0x171d26, SURFACE_2 = 0x222b38, VIDEO = 0x13171e, LINE = 0x354151, LINE_2 = 0x4a586c,
     TEXT = 0xeef2fa, DIM = 0xaab6c8, FAINT = 0x8592a6, ACCENT = 0x8eb4fa, ON_ACCENT = 0x0c1022, RED = 0xef8791,
     RED_LINE = 0xa8525e, GREEN = 0x60c99b, HOVER = 0x2b3546, AMBER = 0xf2c46d, AMBER_LINE = 0x8a6d33,
-    OWN_BUBBLE = 0x2649cc, NOTICE = 0x2a1a21, MUTE = 0x9b3845, ACCENT_HOVER = 0xa8c5fb, DANGER = 0x9b3845,
+    OWN_BUBBLE = 0x2649cc, ACCENT_HOVER = 0xa8c5fb, DANGER = 0x9b3845,
 }
 
 pub const RADIUS: f32 = 10.0;
+
+/// Each person's own muted colour, the same everywhere: a hash of the name picks it.
+pub fn hue(name: &str) -> Color {
+    const HUES: [u32; 6] = [0x7a3b4f, 0x4a4a85, 0x2f5a73, 0x2f6b55, 0x7a5a2f, 0x5f3f7a];
+    let sum = name.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    hex(HUES[sum % HUES.len()])
+}
 
 /// body { font: 14px Barlow }, iced's default size.
 pub fn font(size: f32) -> TextStyle {

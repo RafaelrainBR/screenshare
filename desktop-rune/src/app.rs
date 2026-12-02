@@ -248,6 +248,16 @@ pub struct Follow {
 
 const FOLLOW_FOR: Duration = Duration::from_secs(30);
 
+/// What a notice reports, which colours its pill.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Info,
+    Done,
+    Warn,
+    Error,
+}
+
 #[derive(Default)]
 pub struct App {
     pub room: TextEdit,
@@ -311,7 +321,7 @@ pub struct App {
     output_generation: u64,
     devices_requested: bool,
     /// Toast like the web ui-notice: the text and when it appeared; it hides after 6 s.
-    pub notice: Option<(String, Instant)>,
+    pub notice: Option<(String, Instant, Tone)>,
     /// The open "Algo deu errado?" form and its text.
     pub feedback: Option<TextEdit>,
     /// "Por que está travando?": what each screen tile shows (desktop_native::quality).
@@ -638,7 +648,7 @@ pub fn open_link(app: &mut App, link: &str) -> Task {
         return Task::none();
     }
     if app.running.is_some() {
-        app.notice = Some((format!("Saia da sala para entrar em {code}"), Instant::now()));
+        app.notice = Some((format!("Saia da sala para entrar em {code}"), Instant::now(), Tone::Warn));
         return Task::none();
     }
     app.room = TextEdit::new(code);
@@ -686,7 +696,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
             startup::save_recent_rooms(&app.rooms);
         }
         // The app restarts when the download ends: a room opened meanwhile would drop.
-        Message::Join if app.auto_update && app.updating => app.notice = Some(("Atualizando o app; tente entrar em alguns segundos.".into(), Instant::now())),
+        Message::Join if app.auto_update && app.updating => app.notice = Some(("Atualizando o app; tente entrar em alguns segundos.".into(), Instant::now(), Tone::Info)),
         Message::Join if app.running.is_none() && !app.name.text.trim().is_empty() => {
             // Empty code creates a room, like the web join form.
             let room = match room_code(&app.room.text) {
@@ -727,7 +737,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
             // Leaving turns the rejoin off, as in the web client: the next launch must not return here.
             if app.autostart {
                 if let Err(error) = startup::set_autostart(false) {
-                    app.notice = Some((error, Instant::now()));
+                    app.notice = Some((error, Instant::now(), Tone::Error));
                 }
             }
             if let Some(at) = app.share_started_at.take() {
@@ -745,7 +755,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
         }
         Message::ToggleAutostart(enabled) => match startup::set_autostart(enabled) {
             Ok(()) => app.autostart = enabled,
-            Err(error) => app.notice = Some((error, Instant::now())),
+            Err(error) => app.notice = Some((error, Instant::now(), Tone::Error)),
         },
         Message::CheckUpdate => return Task::perform(updater::check(), Message::UpdateFound),
         Message::UpdateFound(Some(release)) => {
@@ -755,7 +765,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
                 let idle = !app.visible || startup::launched_at_login();
                 let auto = idle && app.running.is_none() && !app.updating && updater::can_install(&release);
                 let text = if auto { format!("Atualizando para a versão {}…", release.label()) } else { format!("Nova versão {} disponível no menu da bandeja", release.label()) };
-                app.notice = Some((text, Instant::now()));
+                app.notice = Some((text, Instant::now(), Tone::Info));
                 app.update = Some(release);
                 if auto {
                     app.auto_update = true;
@@ -781,7 +791,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
         Message::UpdateStarted(Err(error)) => {
             app.updating = false;
             telemetry::warn(&format!("update failed: {error}"));
-            app.notice = Some(("Não foi possível atualizar agora. Tente de novo pelo menu da bandeja.".into(), Instant::now()));
+            app.notice = Some(("Não foi possível atualizar agora. Tente de novo pelo menu da bandeja.".into(), Instant::now(), Tone::Error));
             // The page still has the setup to run by hand; the tray item stays for a retry.
             if let Some(release) = app.update.as_ref().filter(|_| !std::mem::take(&mut app.auto_update)) {
                 updater::open_page(release);
@@ -802,7 +812,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
             if let Some(running) = &app.running {
                 if app.view.local_socket_id.is_none() {
                     // A reconnect drops queued messages: keep the text for when the room is back.
-                    app.notice = Some(("Sem conexão com a sala. A mensagem fica no campo até reconectar.".into(), Instant::now()));
+                    app.notice = Some(("Sem conexão com a sala. A mensagem fica no campo até reconectar.".into(), Instant::now(), Tone::Warn));
                 } else if !app.draft.text.trim().is_empty() {
                     let text = app.draft.text.clone();
                     app.draft.clear();
@@ -954,7 +964,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
             app.cursor = position;
             app.cursor_moved = Some(Instant::now());
         }
-        Message::Explain(text) => app.notice = Some((text, Instant::now())),
+        Message::Explain(text) => app.notice = Some((text, Instant::now(), Tone::Info)),
         Message::Feedback(open) => {
             let opening = app.feedback.is_none() && open;
             app.feedback = open.then(|| app.feedback.take().unwrap_or_default());
@@ -966,7 +976,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
             let Some(text) = app.feedback.as_ref().map(|draft| draft.text.trim().to_owned()).filter(|text| !text.is_empty()) else { return Task::focus(ui::feedback::INPUT) };
             app.feedback = None;
             let sent = telemetry::send_feedback(&text);
-            app.notice = Some((if sent { "Obrigado! Recebemos seu relato." } else { "Esta versão não envia relatos. Use a pasta de logs." }.into(), Instant::now()));
+            app.notice = Some((if sent { "Obrigado! Recebemos seu relato." } else { "Esta versão não envia relatos. Use a pasta de logs." }.into(), Instant::now(), if sent { Tone::Done } else { Tone::Warn }));
         }
         Message::TogglePeerMute(peer, screen) => {
             let current = volume(app, &peer, screen);
@@ -1024,10 +1034,10 @@ pub fn update(app: &mut App, message: Message) -> Task {
             }
             // Only that same window (id, process and title) still open: never a guess at what goes out.
             let Some(source) = sources.into_iter().find(|s| s.id == last.id && s.pid == last.pid && s.title == last.title) else {
-                app.notice = Some(("A janela de antes não está mais aberta. Escolha o que compartilhar.".into(), Instant::now()));
+                app.notice = Some(("A janela de antes não está mais aberta. Escolha o que compartilhar.".into(), Instant::now(), Tone::Warn));
                 return show_window(app).chain(update(app, Message::OpenWizard));
             };
-            app.notice = Some((format!("Compartilhando de novo: {}", source.title), Instant::now()));
+            app.notice = Some((format!("Compartilhando de novo: {}", source.title), Instant::now(), Tone::Done));
             feature_used(app, "share_again");
             let mut wizard = Wizard::open();
             wizard.selected = Some(source);
@@ -1105,7 +1115,7 @@ pub fn update(app: &mut App, message: Message) -> Task {
         }
         Message::CopyRoom => {
             // The one link for the web and the app (the web's Abrir no app hands it over).
-            app.notice = Some(("Link da sala copiado".into(), Instant::now()));
+            app.notice = Some(("Link da sala copiado".into(), Instant::now(), Tone::Done));
             return Task::done(Effect::Copy(format!("https://screen-share.fly.dev/?roomId={}", app.room.text)));
         }
         // Closing keeps the app in the tray, in the room, like the Tauri app; "Encerrar app" quits.
@@ -1266,7 +1276,7 @@ fn tick(app: &mut App) -> Task {
     let errors = room::errors(app).join(" · ");
     if errors != app.shown_errors {
         if !errors.is_empty() {
-            app.notice = Some((errors.clone(), Instant::now()));
+            app.notice = Some((errors.clone(), Instant::now(), Tone::Error));
             // What the user saw go wrong (camera, audio, share, connection), with the session around it.
             telemetry::warn(&format!("toast: {errors}"));
         }
@@ -1673,7 +1683,7 @@ pub fn animating(app: &App) -> bool {
     let tiles = app.tiles.values().any(|tile| running(tile.shown_at, ENTER) || tile.leaving_since.is_some());
     let speaking = app.speaking_since.values().any(|(_, at)| running(Some(*at), POP));
     // The notice slides in, then fades out at the end of its 6 s.
-    let notice = app.notice.as_ref().is_some_and(|(_, at)| running(Some(*at), ENTER) || (at.elapsed() > Duration::from_secs(6) - LEAVE && at.elapsed() < Duration::from_secs(6)));
+    let notice = app.notice.as_ref().is_some_and(|(_, at, _)| running(Some(*at), ENTER) || (at.elapsed() > Duration::from_secs(6) - LEAVE && at.elapsed() < Duration::from_secs(6)));
     tiles || speaking || notice || [app.popover_at, app.menu_opened].into_iter().any(|at| running(at, POP)) || running(app.modal_at, ENTER) || [app.chat_toggled, app.rail_toggled].into_iter().any(|at| running(at, SLIDE))
 }
 

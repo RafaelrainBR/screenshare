@@ -225,7 +225,7 @@ const SCENES: &[(&str, fn(&mut App))] = &[
     }),
     ("notice", |app| {
         app::sample_room(app);
-        app.notice = Some(("Link da sala copiado".into(), Instant::now() - Duration::from_secs(1)));
+        app.notice = Some(("Link da sala copiado".into(), Instant::now() - Duration::from_secs(1), app::Tone::Done));
     }),
 ];
 
