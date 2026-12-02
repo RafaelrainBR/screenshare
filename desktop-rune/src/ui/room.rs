@@ -98,8 +98,8 @@ pub fn view(app: &App) -> El {
     // Like requestFullscreen on the .screen-tile: only that video, edge to edge; Esc or its button leaves.
     let screen = match app.fullscreen.as_ref().filter(|key| videos.contains(key)) {
         Some(key) => video_tile(app, key, false).w_full().h_full(),
-        // .dock: a 64 px bar under a line, on the page background.
-        None => col().w_full().h_full().child(body).child(theme::rule()).child(row().w_full().h(63.0).px(12.0).py(8.0).center_y().child(dock::view(app))),
+        // The dock's bar under a line, on the page background; the pill centred in it.
+        None => col().w_full().h_full().child(body).child(theme::rule()).child(row().w_full().h(dock::BAR - 1.0).px(12.0).center_y().child(dock::view(app))),
     };
     // Like the web #app-screen fade-in: the room comes up from the window's background.
     let entered = app.entered.map_or(1.0, |at| motion::progress(at, motion::ROOM));
@@ -140,12 +140,24 @@ pub fn view(app: &App) -> El {
         layers = layers.child(theme::backdrop(opened).center().child(super::permission::view(help).opacity(opened)));
     }
     if app.confirm_leave {
-        // leaveRoom's window.confirm: Enter leaves, Esc stays.
-        let buttons = row().w_full().gap(8.0).justify_end().child(theme::grey("Cancelar", [8.0, 16.0], Message::CancelLeave)).child(theme::danger("Sair da sala", Message::Leave));
-        let panel = theme::modal(
-            col().key("leave-confirm").padding(20.0).gap(16.0).max_w(420.0).child(label("Há uma mensagem não enviada. Sair da sala e descartar o rascunho?", 14.0, theme::TEXT()).wrap().shrink()).child(buttons),
-        );
-        layers = layers.child(theme::backdrop(opened).center().child(panel.opacity(opened)));
+        // Proposal "Sair 1": a question over the leave button with everything else dimmed; only that
+        // button stays lit. Enter or Sair leaves; Esc, Ficar or a click outside stays.
+        let (x, bottom) = dock::leave_spot(app);
+        let pop = theme::modal(
+            col()
+                .key("leave-confirm")
+                .w(300.0)
+                .padding(16.0)
+                .gap(10.0)
+                .child(strong("Sair da sala?", 15.0, theme::TEXT()))
+                .child(label("A mensagem que você não enviou será descartada.", 13.0, theme::DIM()).wrap().shrink())
+                .child(row().w_full().gap(8.0).justify_end().child(theme::secondary("Ficar", theme::TEXT(), Message::CancelLeave)).child(theme::danger("Sair", Message::Leave))),
+        )
+        .shadow(10.0, 30.0, Color::BLACK.alpha(0.45));
+        let pop_x = (x + 48.0 - 300.0).clamp(12.0, (app.size.0 - 312.0).max(12.0));
+        let pop = pop.opacity(opened).pin(Some(pop_x), None, None, Some(bottom + 58.0 - 4.0 * (1.0 - opened))).modal_tx(true, |app: &mut App, tx: &mut rune::Tx| crate::dispatch(app, Message::CancelLeave, tx));
+        let dim = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(Color::BLACK.alpha(0.6 * opened));
+        layers = layers.child(dim).child(dock::leave_button(Some(Message::Leave)).pin(Some(x), None, None, Some(bottom))).child(pop);
     }
     // A restarted game: one question, never an automatic share (app::Follow).
     if let Some(source) = app.follow.as_ref().and_then(|follow| follow.found.as_ref()) {

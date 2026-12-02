@@ -1,6 +1,6 @@
-//! The room dock as the web .dock (desktop-native/src/ui/dock.rs): status on the left, icon tools in
-//! the middle (share | camera, microphone, sound), each with a chevron opening its picker above it,
-//! and leave on the right.
+//! The room dock: a pill in the middle with round tool groups (share | camera, microphone, sound),
+//! each with a chevron opening its picker above it, and leave as a red circle at its end; the
+//! connection status on the left only while something is wrong.
 use rune::{El, col, el, row};
 
 use super::theme::{self, label, strong};
@@ -15,28 +15,35 @@ pub enum Picker {
     Output,
 }
 
-// Web --control-size, the chevron width, the dock gap and the separator.
-const CONTROL: f32 = 42.0;
-const CHEVRON: f32 = 24.0;
-const GAP: f32 = 13.0;
+// The pill (proposal "Dock A"): round tool groups of a 48 px button and a 22 px chevron, 8 px apart
+// inside 8 px of padding, a separator after the share and before leave.
+const CONTROL: f32 = 48.0;
+const CHEVRON: f32 = 22.0;
+const GAP: f32 = 8.0;
+const PAD: f32 = 8.0;
 const GROUP: f32 = CONTROL + CHEVRON;
-/// Left edge of each tool group from the start of the tools: share, separator, camera, mic, sound.
-const SHARE_X: f32 = 0.0;
-const CAMERA_X: f32 = GROUP + GAP + 1.0 + GAP;
+/// Left edge of each tool group from the pill's left edge: share, separator, camera, mic, sound.
+const SHARE_X: f32 = PAD;
+const CAMERA_X: f32 = SHARE_X + GROUP + GAP + 1.0 + GAP;
 const MIC_X: f32 = CAMERA_X + GROUP + GAP;
 const OUTPUT_X: f32 = MIC_X + GROUP + GAP;
-const TOOLS: f32 = OUTPUT_X + GROUP;
-/// The dock's side padding and its height under the line, as laid out in room::view (.dock).
+const LEAVE_X: f32 = OUTPUT_X + GROUP + GAP + 1.0 + GAP;
+const TOOLS: f32 = LEAVE_X + CONTROL + PAD;
+/// The bar's side padding and height under the line, as laid out in room::view.
 const OUTER: f32 = 12.0;
-const DOCK_HEIGHT: f32 = 64.0;
+pub const BAR: f32 = 76.0;
+/// The leave button's bottom edge above the window's.
+const LEAVE_BOTTOM: f32 = (BAR - CONTROL) / 2.0;
+/// The pill's top above the window's bottom, where popovers start.
+const PILL_TOP: f32 = LEAVE_BOTTOM + CONTROL + PAD;
 
 #[derive(Clone, Copy)]
 enum Tone {
     Plain,
-    /// .muted: a red glyph on the usual background.
+    /// Switched off: red glyph on a red tint.
     Muted,
-    /// .btn-error: red glyph and red border.
-    Danger,
+    /// Our screen on the air: green.
+    Live,
 }
 
 /// How far the icon of dock state `index` (sharing, camera, microphone) is into its pop, 0 to 1.
@@ -44,41 +51,49 @@ fn popped(app: &App, index: usize) -> f32 {
     app.dock_icons[index].1.map_or(1.0, |at| motion::progress(at, motion::ICON))
 }
 
-/// An icon button with its hint (the web title), and a chevron on its right when it has a picker.
-/// A new icon grows from 85% as it fades in, like the web .icon-in; a press shrinks it to 94%.
-fn tool(key: &str, paths: &[&str], tone: Tone, hint: &str, press: Message, picker: Option<(&str, Message)>, pop: f32) -> El {
-    let border = if matches!(tone, Tone::Danger) { theme::RED_LINE() } else { theme::LINE() };
-    let glyph = if matches!(tone, Tone::Plain) { theme::TEXT() } else { theme::RED() };
-    let corners = if picker.is_some() { [10.0, 0.0, 0.0, 10.0] } else { [10.0; 4] };
+/// A round group: the icon button with its hint (the web title) and the chevron opening its menu,
+/// outlined while that menu is open. A new icon grows from 85% as it fades in; a press shrinks it.
+#[allow(clippy::too_many_arguments)]
+fn tool(key: &str, paths: &[&str], tone: Tone, hint: &str, press: Message, picker: (&str, Message), lit: bool, pop: f32) -> El {
+    let (fill, hover, glyph) = match tone {
+        Tone::Plain => (theme::SURFACE_2(), theme::HOVER(), theme::TEXT()),
+        Tone::Muted => (theme::RED().alpha(0.14), theme::RED().alpha(0.22), theme::RED()),
+        Tone::Live => (theme::GREEN().alpha(0.18), theme::GREEN().alpha(0.26), theme::GREEN()),
+    };
     let main = el()
         .key(key)
         .size(CONTROL, CONTROL)
         .center()
-        .corners(corners)
-        .fill(theme::SURFACE_2())
-        .hover_fill(theme::HOVER())
-        .border(1.0, border)
+        .corners([CONTROL / 2.0, 0.0, 0.0, CONTROL / 2.0])
+        .hover_fill(hover)
         .press_scale(0.94)
-        .child(theme::icon(paths, 20.0 * (0.85 + 0.15 * pop), glyph.alpha(pop)));
-    let mut group = row().child(theme::button(main, Some(press)).help(hint).help_above());
-    if let Some((hint, press)) = picker {
-        let chevron = el()
-            .key(format!("{key}-picker"))
-            .size(CHEVRON, CONTROL)
-            .center()
-            .corners([0.0, 10.0, 10.0, 0.0])
-            .fill(theme::SURFACE_2())
-            .hover_fill(theme::HOVER())
-            .border(1.0, theme::LINE())
-            .press_scale(0.94)
-            .child(theme::icon(icons::CHEVRON_DOWN, 12.0, theme::TEXT()));
-        group = group.child(theme::button(chevron, Some(press)).help(hint).help_above());
-    }
-    group
+        .child(theme::icon(paths, 21.0 * (0.85 + 0.15 * pop), glyph.alpha(pop)));
+    let (hint_more, open) = picker;
+    let chevron = el()
+        .key(format!("{key}-picker"))
+        .size(CHEVRON, CONTROL)
+        .pr(6.0)
+        .center()
+        .corners([0.0, CONTROL / 2.0, CONTROL / 2.0, 0.0])
+        .hover_fill(hover)
+        .press_scale(0.94)
+        .child(theme::icon(icons::CHEVRON_DOWN, 12.0, glyph.alpha(0.8)));
+    let group = row().radius(CONTROL / 2.0).fill(fill).child(theme::button(main, Some(press)).help(hint).help_above()).child(theme::button(chevron, Some(open)).help(hint_more).help_above());
+    if lit { group.border(1.5, theme::ACCENT()) } else { group }
 }
 
 fn toggle_picker(app: &App, picker: Picker) -> Message {
     Message::DevicePicker((app.device_picker != Some(picker)).then_some(picker))
+}
+
+fn separator() -> El {
+    el().w(1.0).h(26.0).fill(theme::LINE())
+}
+
+/// The leave circle, red with our arrow.
+pub fn leave_button(press: Option<Message>) -> El {
+    let circle = el().key("leave").size(CONTROL, CONTROL).center().radius(CONTROL / 2.0).fill(theme::DANGER()).hover_fill(theme::RED_LINE()).press_scale(0.94).child(theme::icon(icons::LEAVE, 21.0, rune::Color::WHITE));
+    theme::button(circle, press).help("Sair ou trocar de sala").help_above()
 }
 
 pub fn view(app: &App) -> El {
@@ -86,26 +101,34 @@ pub fn view(app: &App) -> El {
     let sharing = sharing(view);
     let camera = camera_on(view);
     // The share chevron opens the transmission menu (#share-picker), live while sharing.
-    let settings = Some(("Ajustes da transmissão · F5", Message::ShareMenu(app.share_menu.is_none().then_some(profile::Menu::Main))));
+    let settings = ("Ajustes da transmissão · F5", Message::ShareMenu(app.share_menu.is_none().then_some(profile::Menu::Main)));
+    let share_lit = app.share_menu.is_some();
     let share = if sharing {
-        tool("share", icons::STOP_SCREEN, Tone::Danger, "Parar compartilhamento · F4", Message::StopShare, settings, popped(app, 0))
+        tool("share", icons::STOP_SCREEN, Tone::Live, "Parar compartilhamento · F4", Message::StopShare, settings, share_lit, popped(app, 0))
     } else {
-        tool("share", icons::SCREEN, Tone::Plain, "Compartilhar tela · F4", Message::OpenWizard, settings, popped(app, 0))
+        tool("share", icons::SCREEN, Tone::Plain, "Compartilhar tela · F4", Message::OpenWizard, settings, share_lit, popped(app, 0))
     };
     let mic = view.microphone_enabled;
     let output = view.output_enabled;
-    let tools = row()
+    let open = |picker| app.share_menu.is_none() && app.device_picker == Some(picker);
+    let pill = row()
+        .padding(PAD)
         .gap(GAP)
         .center_y()
+        .radius(BAR)
+        .fill(theme::SURFACE())
+        .border(1.0, theme::LINE())
+        .shadow(6.0, 20.0, rune::Color::BLACK.alpha(0.3))
         .child(share)
-        .child(el().w(1.0).h(25.0).fill(theme::LINE()))
+        .child(separator())
         .child(tool(
             "camera",
             if camera { icons::CAMERA_ON } else { icons::CAMERA_OFF },
             if camera { Tone::Plain } else { Tone::Muted },
             if camera { "Desligar câmera · F6" } else { "Ligar câmera · F6" },
             Message::ToggleCamera,
-            Some(("Escolher câmera", toggle_picker(app, Picker::Camera))),
+            ("Escolher câmera", toggle_picker(app, Picker::Camera)),
+            open(Picker::Camera),
             popped(app, 1),
         ))
         .child(tool(
@@ -114,7 +137,8 @@ pub fn view(app: &App) -> El {
             if mic { Tone::Plain } else { Tone::Muted },
             if mic { "Silenciar microfone · F2" } else { "Ativar microfone · F2" },
             Message::ToggleMic,
-            Some(("Escolher microfone", toggle_picker(app, Picker::Microphone))),
+            ("Escolher microfone", toggle_picker(app, Picker::Microphone)),
+            open(Picker::Microphone),
             popped(app, 2),
         ))
         .child(tool(
@@ -123,10 +147,12 @@ pub fn view(app: &App) -> El {
             if output { Tone::Plain } else { Tone::Muted },
             if output { "Silenciar saída de áudio · F3" } else { "Ativar saída de áudio · F3" },
             Message::ToggleOutput,
-            Some(("Escolher saída de áudio", toggle_picker(app, Picker::Output))),
+            ("Escolher saída de áudio", toggle_picker(app, Picker::Output)),
+            open(Picker::Output),
             1.0,
-        ));
-    let leave = tool("leave", icons::LEAVE, Tone::Danger, "Sair ou trocar de sala", Message::Leave, None, 1.0);
+        ))
+        .child(separator())
+        .child(leave_button(Some(Message::Leave)));
     // .dock-status: only while something is wrong, ellipsized on the left.
     let (status, color) = room::status(app);
     // A dot pulses while it is still trying ("…"), not beside a final error, like the web .connecting.
@@ -136,13 +162,17 @@ pub fn view(app: &App) -> El {
         left = left.child(label("●", 8.0, color.alpha(motion::pulse())));
     }
     left = left.child(label(status, 11.0, color).nowrap().truncate_head());
-    row()
-        .w_full()
-        .gap(GAP)
-        .center_y()
-        .child(left)
-        .child(tools)
-        .child(row().w(0.0).min_w(0.0).grow(1.0).justify_end().child(leave))
+    row().w_full().gap(GAP).center_y().child(left).child(pill).child(el().w(0.0).min_w(0.0).grow(1.0))
+}
+
+/// Where the pill starts, centred in the window as the bar centres it.
+fn pill_x(app: &App) -> f32 {
+    OUTER + (app.size.0 - 2.0 * OUTER - TOOLS) / 2.0
+}
+
+/// The leave button's left edge and bottom gap in the window, for the leave confirmation.
+pub fn leave_spot(app: &App) -> (f32, f32) {
+    (pill_x(app) + LEAVE_X, LEAVE_BOTTOM)
 }
 
 /// #share-menu-main and .picker-panel open above their tool group, like the web's popovers.
@@ -163,9 +193,8 @@ pub fn popover(app: &App) -> Option<El> {
     // Rises 4 px into place while its content fades in, like the web .picker-panel.
     let shown = app.popover_at.map_or(1.0, |at| motion::progress(at, motion::POP));
     let (w, _) = app.size;
-    let tools_x = OUTER + (w - 2.0 * OUTER - TOOLS) / 2.0;
-    let x = (tools_x + group_x).clamp(OUTER, (w - width - OUTER).max(OUTER));
-    let bottom = OUTER + DOCK_HEIGHT + 8.0 - 4.0 * (1.0 - shown);
+    let x = (pill_x(app) + group_x).clamp(OUTER, (w - width - OUTER).max(OUTER));
+    let bottom = PILL_TOP + 8.0 - 4.0 * (1.0 - shown);
     // A click outside or Esc closes it, like the web <details> pickers.
     let placed = panel.opacity(shown).pin(Some(x), None, None, Some(bottom)).modal_tx(true, move |app: &mut App, tx: &mut rune::Tx| crate::dispatch(app, close.clone(), tx));
     Some(placed)

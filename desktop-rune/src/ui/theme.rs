@@ -118,13 +118,6 @@ pub fn primary(caption: &str, press: Option<Message>) -> El {
     button(el().px(16.0).py(8.0).radius(2.0).fill(ACCENT()).hover_fill(ACCENT_HOVER()).child(strong(caption, 14.0, ON_ACCENT())), press)
 }
 
-/// iced's built-in button::secondary, which the leave and feedback dialogs kept: grey, dark text,
-/// lighter on hover. `pad` is iced's [vertical, horizontal] padding there.
-pub fn grey(caption: &str, pad: [f32; 2], press: Message) -> El {
-    let caption = label(caption, 14.0, hex(0x28292e));
-    button(el().px(pad[1]).py(pad[0]).radius(2.0).fill(hex(0x7d828d)).hover_fill(hex(0x8f949f)).child(caption), Some(press))
-}
-
 /// .btn-secondary / .btn-ghost: text on a surface that lights on hover.
 pub fn secondary(caption: &str, color: Color, press: Message) -> El {
     button(el().px(12.0).py(8.0).radius(8.0).hover_fill(HOVER()).child(label(caption, 14.0, color)), Some(press))
