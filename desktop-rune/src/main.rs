@@ -339,6 +339,7 @@ mod tests {
     #[test]
     fn a_click_on_a_source_picks_it() {
         let mut rt = runtime(app::sample_wizard);
+        click(&mut rt, "tab-Telas");
         click(&mut rt, "source-s1");
         assert_eq!(rt.state.wizard.as_ref().and_then(|w| w.selected.as_ref()).map(|s| s.id.as_str()), Some("s1"));
     }
