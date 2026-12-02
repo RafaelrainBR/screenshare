@@ -86,13 +86,13 @@ pub fn view(app: &App) -> El {
     let body = if chat_moved < 1.0 {
         // The column slides open or shut as an empty panel; the conversation shows once it is open.
         let width = 300.0 * if app.chat_hidden { 1.0 - chat_moved } else { chat_moved };
-        let slide = el().w_full().h_full().radius(theme::RADIUS).fill(theme::SURFACE()).border(1.0, theme::LINE());
-        row().w_full().grow(1.0).min_h(0.0).child(stage).child(el().w(width).h_full().pt(10.0).pr(10.0).pb(10.0).clip_rounded(0.0).child(slide))
+        let slide = el().w(300.0).h_full().fill(theme::SURFACE());
+        row().w_full().grow(1.0).min_h(0.0).child(stage).child(theme::vrule()).child(el().w(width).h_full().clip_rounded(0.0).child(slide))
     } else if app.chat_hidden {
         let restore = glass_button(icons::CHEVRON_LEFT, 16.0, 32.0, "Mostrar conversa", Message::ToggleChat).pin(None, Some(16.0), Some(16.0), None);
         row().w_full().grow(1.0).min_h(0.0).child(stage).child(restore)
     } else {
-        row().w_full().grow(1.0).min_h(0.0).child(stage).child(el().w(300.0).h_full().pt(10.0).pr(10.0).pb(10.0).child(chat(app)))
+        row().w_full().grow(1.0).min_h(0.0).child(stage).child(theme::vrule()).child(el().w(300.0).h_full().child(chat(app)))
     };
 
     // Like requestFullscreen on the .screen-tile: only that video, edge to edge; Esc or its button leaves.
@@ -200,7 +200,8 @@ pub fn view(app: &App) -> El {
     layers
 }
 
-/// The conversation column (.sidebar): header, people, messages and composer in one bordered box.
+/// The conversation column (proposal "Sala A2"): the room on its title row, people, messages and
+/// the composer, flush against the window's right edge.
 fn chat(app: &App) -> El {
     let local = app.view.local_socket_id.as_deref();
     // .chat: avatar, name and time over the bubble; ours on the right with the accent avatar.
@@ -214,28 +215,19 @@ fn chat(app: &App) -> El {
         let body = if own { body.items_end() } else { body.items_start() };
         messages = messages.child(if own { row().w_full().gap(8.0).child(body).child(avatar) } else { row().w_full().gap(8.0).child(avatar).child(body) });
     }
-    // .conversation-header: the room code chip copies, like #copyRoomBtn. A private room's 32
-    // characters would push the header out, as #current-room-id's ellipsis.
-    let room = &app.room.text;
-    let shown = if room.chars().count() > 12 { format!("{}…", room.chars().take(8).collect::<String>()) } else { room.clone() };
-    let code = row()
-        .px(7.0)
-        .py(5.0)
-        .gap(6.0)
-        .center_y()
-        .child(label("SALA", 9.0, theme::FAINT()))
-        .child(text(shown).font(theme::mono(11.0, 400.0)).color(theme::TEXT()).nowrap())
-        .child(theme::icon(icons::COPY, 13.0, theme::TEXT()));
-    let hide = el().size(27.0, 27.0).center().child(theme::icon(icons::CHEVRON_RIGHT, 16.0, theme::DIM()));
+    // The room takes the title row: its code (a private room's 32 characters end in an ellipsis),
+    // copy, and the chevron that folds the column away.
+    let copy = el().size(30.0, 30.0).center().radius(8.0).fill(theme::SURFACE_2()).hover_fill(theme::HOVER()).border(1.0, theme::LINE()).child(theme::icon(icons::COPY, 15.0, theme::TEXT()));
+    let hide = el().size(30.0, 30.0).center().radius(8.0).hover_fill(theme::HOVER()).child(theme::icon(icons::CHEVRON_RIGHT, 16.0, theme::DIM()));
     let header = row()
         .w_full()
-        .h(32.0)
-        .px(8.0)
-        .gap(6.0)
+        .h(48.0)
+        .px(14.0)
+        .gap(8.0)
         .center_y()
-        .child(strong("Conversa", 13.0, theme::TEXT()).grow(1.0))
-        .child(theme::chip_button(code, Message::CopyRoom))
-        .child(theme::chip_button(hide, Message::ToggleChat).help("Ocultar conversa").help_above());
+        .child(text(app.room.text.clone()).font(theme::mono(14.0, 600.0)).color(theme::TEXT()).nowrap().truncate().grow(1.0).w(0.0).min_w(0.0))
+        .child(theme::button(copy, Some(Message::CopyRoom)).help("Copiar link da sala").help_above())
+        .child(theme::button(hide, Some(Message::ToggleChat)).help("Ocultar conversa").help_above());
     let input = text_input(&app.draft, theme::font(13.0))
         .key(CHAT_INPUT)
         .single_line()
@@ -248,9 +240,7 @@ fn chat(app: &App) -> El {
     col()
         .w_full()
         .h_full()
-        .radius(theme::RADIUS)
         .fill(theme::SURFACE())
-        .border(1.0, theme::LINE())
         .child(header)
         .child(theme::rule())
         .child(people(app))

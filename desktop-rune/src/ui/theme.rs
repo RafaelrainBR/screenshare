@@ -136,6 +136,11 @@ pub fn switch(on: bool) -> El {
 }
 
 /// A 1 px line in the border colour, for the web's border-top and border-bottom.
+/// A 1 px vertical line, the full height.
+pub fn vrule() -> El {
+    el().w(1.0).h_full().fill(LINE())
+}
+
 pub fn rule() -> El {
     el().w_full().h(1.0).fill(LINE())
 }
