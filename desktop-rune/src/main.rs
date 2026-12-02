@@ -227,7 +227,9 @@ const SCENES: &[(&str, fn(&mut App))] = &[
         app.feedback_reason = Some(0);
     }),
     ("panel", |app| {
-        app::sample_room(app);
+        app::sample_room_with(app, |view| {
+            view.screen_sharers.insert("b".into());
+        });
         app.compact = true;
     }),
     ("floating", |app| {

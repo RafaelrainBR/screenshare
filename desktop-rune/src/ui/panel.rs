@@ -1,5 +1,5 @@
-//! The compact tray panel (index.html #tray-panel, body.compact-tray; desktop-native/src/ui/panel.rs):
-//! the room at a glance, media toggles, the next share's preset, who is in, and a way into the
+//! The compact tray panel (proposal "Painel B2"): the room at a glance, sharing, the next share's
+//! preset, media toggles, who is on the air, who is in with their volume, and a way into the
 //! full window.
 use desktop_native::share::SharePreset;
 use rune::{Color, El, ScrollSpec, col, el, row, text};
@@ -12,92 +12,56 @@ use crate::tray::Action;
 /// Tauri's present_window size for the compact mode.
 pub const SIZE: (f32, f32) = (430.0, 660.0);
 
-#[derive(Clone, Copy)]
-enum Tone {
-    Plain,
-    /// .btn-primary
-    Primary,
-    /// aria-pressed: border and glyph in this colour.
-    Live(fn() -> Color),
-    /// A muted toggle: red glyph only.
-    Off,
-    /// .btn-error
-    Danger,
+/// A square toggle: red tint and glyph while off.
+fn toggle(paths: &[&str], off: bool, hint: &str, press: Option<Message>) -> El {
+    let (fill, hover, glyph) = if off { (theme::RED().alpha(0.14), theme::RED().alpha(0.22), theme::RED()) } else { (theme::SURFACE_2(), theme::HOVER(), theme::TEXT()) };
+    theme::button(el().grow(1.0).w(0.0).h(44.0).center().radius(12.0).fill(fill).hover_fill(hover).child(theme::icon(paths, 19.0, glyph)), press).help(hint)
 }
 
-impl Tone {
-    fn glyph(self) -> Color {
-        match self {
-            Tone::Plain => theme::TEXT(),
-            Tone::Primary => theme::ON_ACCENT(),
-            Tone::Live(color) => color(),
-            Tone::Off | Tone::Danger => theme::RED(),
-        }
-    }
+fn avatar(name: &str, size: f32, speaking: bool) -> El {
+    let circle = el().size(size, size).center().radius(size / 2.0).fill(theme::hue(name)).child(strong(room::initials(name), size * 0.38, Color::WHITE));
+    if speaking { circle.border(2.0, theme::GREEN()) } else { circle }
 }
 
-/// .btn with the tray-media states; disabled buttons fade like .btn:disabled.
-fn btn(content: El, tone: Tone, press: Option<Message>) -> El {
-    let (fill, hover, border) = match tone {
-        Tone::Primary => (theme::ACCENT(), theme::ACCENT_HOVER(), theme::ACCENT()),
-        Tone::Live(color) => (theme::SURFACE_2(), theme::HOVER(), color()),
-        Tone::Danger => (theme::SURFACE_2(), theme::HOVER(), theme::RED_LINE()),
-        Tone::Plain | Tone::Off => (theme::SURFACE_2(), theme::HOVER(), theme::LINE()),
-    };
-    theme::button(content.radius(7.0).fill(fill).hover_fill(hover).border(1.0, border), press)
-}
-
-fn media_icon(paths: &[&str], tone: Tone, press: Option<Message>) -> El {
-    btn(el().grow(1.0).w(0.0).py(11.0).center().child(theme::icon(paths, 20.0, tone.glyph())), tone, press)
-}
-
+/// Proposal "Painel B2": the room on top, sharing as the main action, the next share's quality, the
+/// toggles, who is on the air (with a way to watch), and everyone with their mic and volume.
 pub fn view(app: &App) -> El {
     let view = &app.view;
     let in_room = app.running.is_some();
     let connected = view.local_socket_id.is_some();
     let sharing = sharing(view);
     let camera = camera_on(view);
+    let local = view.local_socket_id.as_deref();
 
-    // .tray-header
     let room_name = if in_room { app.room.text.clone() } else { "Nenhuma sala".into() };
-    let count = el().px(8.0).py(4.0).radius(6.0).border(1.0, theme::LINE()).child(label(format!("{} participantes", view.participants.len()), 11.0, theme::DIM()));
-    let header = row()
-        .w_full()
-        .center_y()
-        .child(col().grow(1.0).w(0.0).gap(3.0).child(text("SALA").font(theme::mono(10.0, 400.0)).color(theme::DIM())).child(text(room_name).font(theme::mono(16.0, 700.0)).color(theme::TEXT()).nowrap().truncate()))
-        .child(count);
-    let mut panel = col().w_full().h_full().padding(16.0).gap(12.0).fill(theme::SURFACE()).border(1.0, theme::LINE()).child(header);
+    let count = row().gap(6.0).center_y().child(el().size(8.0, 8.0).radius(4.0).fill(if connected { theme::GREEN() } else { theme::FAINT() })).child(label(format!("{} na sala", view.participants.len()), 12.0, theme::DIM()));
+    let copy = theme::button(el().size(32.0, 32.0).center().radius(8.0).hover_fill(theme::HOVER()).child(theme::icon(icons::COPY, 16.0, theme::DIM())), in_room.then_some(Message::CopyRoom)).help("Copiar link da sala");
+    let header = row().w_full().center_y().child(col().grow(1.0).w(0.0).gap(3.0).child(text(room_name).font(theme::mono(17.0, 600.0)).color(theme::TEXT()).nowrap().truncate()).child(count)).child(copy);
+    let mut panel = col().w_full().h_full().padding(18.0).gap(12.0).fill(theme::SURFACE()).border(1.0, theme::LINE()).child(header);
 
-    // #tray-connection-status: hidden once connected, like .sr-only.
+    // #tray-connection-status: hidden once connected.
     if !connected {
         let (status, color) = if in_room { room::status(app) } else { ("Entre em uma sala para usar a mídia.".into(), theme::DIM()) };
         let status = if status.is_empty() { "Conectando à sala…".into() } else { status };
         panel = panel.child(label(status, 11.0, color));
     }
 
-    // .tray-media: the share on its own line, then mic, camera and sound.
-    let screen_tone = if sharing { Tone::Live(theme::RED) } else { Tone::Primary };
-    let screen = row()
+    let (glyph, caption) = if sharing { (theme::RED(), "Parar compartilhamento") } else { (theme::ON_ACCENT(), "Compartilhar tela") };
+    let share = row()
         .w_full()
-        .py(11.0)
-        .gap(9.0)
+        .py(14.0)
+        .gap(10.0)
         .center()
-        .child(theme::icon(if sharing { icons::STOP_SCREEN } else { icons::SCREEN }, 20.0, screen_tone.glyph()))
-        .child(strong(if sharing { "Parar compartilhamento" } else { "Compartilhar tela" }, 14.0, screen_tone.glyph()));
-    let screen = btn(screen, screen_tone, connected.then_some(Message::Tray(Action::Screen)));
-    let mic = view.microphone_enabled;
-    let muted_output = !view.output_enabled;
-    let toggles = row()
-        .w_full()
-        .gap(8.0)
-        .child(media_icon(if mic { icons::MIC } else { icons::MIC_OFF }, if mic { Tone::Live(theme::GREEN) } else { Tone::Off }, connected.then_some(Message::Tray(Action::Mic))))
-        .child(media_icon(if camera { icons::CAMERA_ON } else { icons::CAMERA_OFF }, if camera { Tone::Live(theme::GREEN) } else { Tone::Off }, connected.then_some(Message::Tray(Action::Camera))))
-        .child(media_icon(if muted_output { icons::OUTPUT_OFF } else { icons::OUTPUT }, if muted_output { Tone::Live(theme::RED) } else { Tone::Plain }, Some(Message::Tray(Action::Output))));
-    panel = panel.child(col().w_full().gap(8.0).child(screen).child(toggles));
+        .radius(14.0)
+        .fill(if sharing { theme::RED().alpha(0.14) } else { theme::ACCENT() })
+        .hover_fill(if sharing { theme::RED().alpha(0.22) } else { theme::ACCENT_HOVER() })
+        .child(theme::icon(if sharing { icons::STOP_SCREEN } else { icons::SCREEN }, 21.0, glyph))
+        .child(strong(caption, 15.0, glyph));
+    panel = panel.child(theme::button(share, connected.then_some(Message::Tray(Action::Screen))));
 
-    // .tray-quality-section: the native capture keeps the source size, so the presets stand in for 720p/1080p/4K.
+    // The native capture keeps the source size, so the presets stand in for 720p/1080p/4K.
     let chosen = profile::matching(app.profile);
-    let presets = SharePreset::ALL.into_iter().fold(row().w_full().gap(4.0).padding(3.0).radius(9.0).fill(theme::BG()).border(1.0, theme::LINE()), |line, preset| {
+    let presets = SharePreset::ALL.into_iter().fold(row().grow(1.0).w(0.0).gap(3.0).padding(3.0).radius(10.0).fill(theme::BG()), |line, preset| {
         let on = chosen == Some(preset);
         let segment = el()
             .grow(1.0)
@@ -107,70 +71,88 @@ pub fn view(app: &App) -> El {
             .radius(7.0)
             .fill(if on { theme::SURFACE_2() } else { Color::TRANSPARENT })
             .hover_fill(if on { theme::SURFACE_2() } else { theme::HOVER() })
-            .border(1.0, if on { theme::LINE() } else { Color::TRANSPARENT })
-            .child(label(profile::preset_name(preset), 13.0, if on { theme::TEXT() } else { theme::DIM() }));
+            .border(1.0, if on { theme::LINE_2() } else { Color::TRANSPARENT })
+            .child(label(profile::preset_name(preset), 12.0, if on { theme::TEXT() } else { theme::DIM() }).nowrap());
         line.child(theme::button(segment, Some(Message::SetProfile(preset.profile()))))
     });
-    let more = row().w_full().px(2.0).py(8.0).center_y().child(label("Mais opções", 12.0, theme::DIM()).grow(1.0)).child(theme::icon(icons::CHEVRON_RIGHT, 14.0, theme::DIM()));
-    let more = theme::button(more, connected.then_some(Message::PanelOptions));
-    panel = panel.child(col().w_full().gap(8.0).child(label("Qualidade da próxima tela", 12.0, theme::DIM())).child(presets).child(more));
+    let more = theme::button(el().size(30.0, 30.0).center().radius(8.0).hover_fill(theme::HOVER()).child(theme::icon(icons::CHEVRON_RIGHT, 15.0, theme::DIM())), connected.then_some(Message::PanelOptions)).help("Mais opções");
+    panel = panel.child(row().w_full().gap(8.0).center_y().child(label("Qualidade", 12.0, theme::DIM())).child(presets).child(more));
 
-    // .tray-participants
+    let mic = view.microphone_enabled;
+    let output = view.output_enabled;
+    let toggles = row()
+        .w_full()
+        .gap(8.0)
+        .child(toggle(if mic { icons::MIC } else { icons::MIC_OFF }, !mic, if mic { "Silenciar microfone" } else { "Ativar microfone" }, connected.then_some(Message::Tray(Action::Mic))))
+        .child(toggle(if camera { icons::CAMERA_ON } else { icons::CAMERA_OFF }, !camera, if camera { "Desligar câmera" } else { "Ligar câmera" }, connected.then_some(Message::Tray(Action::Camera))))
+        .child(toggle(if output { icons::OUTPUT } else { icons::OUTPUT_OFF }, !output, if output { "Silenciar saída de áudio" } else { "Ativar saída de áudio" }, Some(Message::Tray(Action::Output))));
+    panel = panel.child(toggles);
+
+    // Who is on the air, each with a way to watch in the full window.
+    let mut live = col().w_full().gap(8.0);
+    let mut anyone = false;
+    for p in view.participants.iter().filter(|p| Some(p.socket_id.as_str()) != local) {
+        for (camera, shared) in [(false, view.screen_sharers.contains(&p.socket_id)), (true, view.camera_sharers.contains(&p.socket_id))] {
+            if !shared {
+                continue;
+            }
+            anyone = true;
+            let watch = theme::button(el().px(12.0).py(7.0).radius(8.0).fill(theme::SURFACE_2()).hover_fill(theme::HOVER()).child(label("Assistir", 13.0, theme::TEXT())), Some(Message::ViewTile((p.socket_id.clone(), camera))));
+            let what = if camera { "com a câmera ligada" } else { "compartilhando a tela" };
+            live = live.child(
+                row()
+                    .w_full()
+                    .padding(10.0)
+                    .gap(10.0)
+                    .center_y()
+                    .radius(12.0)
+                    .fill(theme::GREEN().alpha(0.1))
+                    .border(1.0, theme::GREEN().alpha(0.4))
+                    .child(avatar(&p.username, 34.0, false))
+                    .child(col().grow(1.0).w(0.0).gap(1.0).child(strong(p.username.as_str(), 13.0, theme::TEXT()).nowrap().truncate()).child(label(what, 12.0, theme::GREEN())))
+                    .child(watch),
+            );
+        }
+    }
+    panel = panel.child(theme::rule());
+    if anyone {
+        panel = panel.child(live);
+    }
+
+    // Everyone: avatar with the speaking ring, what they share, the mic, and the volume for others.
+    let mut ordered: Vec<_> = view.participants.iter().collect();
+    ordered.sort_by_key(|p| Some(p.socket_id.as_str()) != local);
+    let mut people = col().w_full().gap(2.0);
+    for p in ordered {
+        let me = Some(p.socket_id.as_str()) == local;
+        let speaking = view.speaking.contains(&p.socket_id);
+        let mut glyphs = row().gap(6.0).center_y();
+        if view.screen_sharers.contains(&p.socket_id) {
+            glyphs = glyphs.child(theme::icon(icons::SCREEN, 15.0, theme::GREEN()));
+        }
+        if view.camera_sharers.contains(&p.socket_id) {
+            glyphs = glyphs.child(theme::icon(icons::CAMERA_ON, 15.0, theme::GREEN()));
+        }
+        let mic_color = if p.is_muted { theme::RED() } else if speaking { theme::GREEN() } else { theme::DIM() };
+        glyphs = glyphs.child(theme::icon(if p.is_muted { icons::MIC_OFF } else { icons::MIC }, 15.0, mic_color));
+        let name = label(if me { "Você".to_owned() } else { p.username.clone() }, 13.0, theme::TEXT()).nowrap().truncate().grow(1.0).w(0.0).min_w(0.0);
+        let mut line = row().w_full().py(5.0).gap(10.0).center_y().child(avatar(&p.username, 30.0, speaking)).child(name).child(glyphs);
+        if !me {
+            let owner = p.socket_id.clone();
+            let level = volume(app, &p.socket_id, false);
+            line = line.child(theme::slider(level, Some(96.0), move |app, value, tx| crate::dispatch(app, Message::Volume(owner.clone(), false, value), tx)).help(format!("Volume: {level}%")));
+        }
+        people = people.child(line);
+    }
     if view.participants.is_empty() {
         panel = panel.child(el().grow(1.0));
     } else {
-        let local = view.local_socket_id.as_deref();
-        let mut people = col().w_full();
-        for p in &view.participants {
-            let me = Some(p.socket_id.as_str()) == local;
-            let speaking = view.speaking.contains(&p.socket_id);
-            let avatar = el().size(30.0, 30.0).center().radius(15.0).fill(theme::SURFACE_2()).border(2.0, if speaking { theme::GREEN() } else { Color::TRANSPARENT }).child(strong(room::initials(&p.username), 12.0, theme::TEXT()));
-            let name = if me { format!("{} (Você)", p.username) } else { p.username.clone() };
-            let screen = view.screen_sharers.contains(&p.socket_id);
-            let camera = view.camera_sharers.contains(&p.socket_id);
-            let mut glyphs = row().gap(8.0).center_y();
-            if screen {
-                glyphs = glyphs.child(theme::icon(icons::SCREEN, 16.0, theme::DIM()));
-            }
-            if camera {
-                glyphs = glyphs.child(theme::icon(icons::CAMERA_ON, 16.0, theme::DIM()));
-            }
-            let mic_color = if p.is_muted { theme::RED() } else if speaking { theme::GREEN() } else { theme::DIM() };
-            glyphs = glyphs.child(theme::icon(if p.is_muted { icons::MIC_OFF } else { icons::MIC }, 16.0, mic_color));
-            let line = row().w_full().gap(10.0).center_y().child(avatar).child(label(name, 14.0, theme::TEXT()).nowrap().truncate().grow(1.0).w(0.0).min_w(0.0)).child(glyphs);
-            let mut item = col().w_full().py(7.0).gap(6.0).child(line);
-            // .tray-user-volume: the voice volume for someone else, under the name.
-            if !me {
-                let owner = p.socket_id.clone();
-                let level = volume(app, &p.socket_id, false);
-                let slider = theme::slider(level, None, move |app, value, tx| crate::dispatch(app, Message::Volume(owner.clone(), false, value), tx));
-                item = item.child(row().w_full().gap(8.0).center_y().child(el().w(30.0)).child(theme::icon(icons::OUTPUT, 16.0, theme::DIM())).child(el().grow(1.0).w(0.0).child(slider)));
-            }
-            // .tray-view-actions: open the full window on that video.
-            if !me && (screen || camera) {
-                let ghost = |caption: &str, press: Message| theme::button(el().px(9.0).py(6.0).radius(7.0).hover_fill(theme::HOVER()).border(1.0, theme::LINE()).child(label(caption, 11.0, theme::DIM())), Some(press));
-                let mut views = row().gap(6.0).child(el().w(30.0));
-                if screen {
-                    views = views.child(ghost("Visualizar tela", Message::ViewTile((p.socket_id.clone(), false))));
-                }
-                if camera {
-                    views = views.child(ghost("Visualizar câmera", Message::ViewTile((p.socket_id.clone(), true))));
-                }
-                item = item.child(views);
-            }
-            people = people.child(item);
-        }
-        panel = panel
-            .child(theme::rule())
-            .child(col().w_full().grow(1.0).min_h(0.0).gap(6.0).child(label("Participantes", 12.0, theme::DIM())).child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(people)));
+        panel = panel.child(col().w_full().grow(1.0).min_h(0.0).gap(6.0).child(label("Na sala", 12.0, theme::FAINT())).child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(people)));
     }
 
-    // .tray-footer
-    let open = row().grow(1.0).w(0.0).py(10.0).px(6.0).gap(6.0).center().child(theme::icon(icons::OPEN, 17.0, theme::TEXT())).child(strong("Abrir sala", 13.0, theme::TEXT()));
-    let leave = el().size(44.0, 38.0).center().child(theme::icon(icons::LEAVE, 17.0, theme::RED()));
-    panel
-        .child(theme::rule())
-        .child(row().w_full().gap(6.0).child(btn(open, Tone::Plain, Some(Message::Tray(Action::Open)))).child(btn(leave, Tone::Danger, in_room.then_some(Message::Tray(Action::Leave)))))
+    let open = row().grow(1.0).w(0.0).h(44.0).gap(8.0).center().radius(12.0).fill(theme::SURFACE_2()).hover_fill(theme::HOVER()).child(theme::icon(icons::OPEN, 17.0, theme::TEXT())).child(strong("Abrir a sala", 13.0, theme::TEXT()));
+    let leave = el().size(44.0, 44.0).center().radius(22.0).fill(theme::DANGER()).hover_fill(theme::RED_LINE()).child(theme::icon(icons::LEAVE, 18.0, Color::WHITE));
+    panel.child(row().w_full().gap(8.0).child(theme::button(open, Some(Message::Tray(Action::Open)))).child(theme::button(leave, in_room.then_some(Message::Tray(Action::Leave))).help("Sair da sala")))
 }
 
 /// tray_window_position in the Tauri app: right-aligned with the icon, above it when the tray is in
