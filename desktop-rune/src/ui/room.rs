@@ -133,7 +133,7 @@ pub fn view(app: &App) -> El {
     let opened = app.modal_at.map_or(1.0, |at| motion::progress(at, motion::ENTER));
     if let Some(wizard) = &app.wizard {
         // The web #quality-modal: a dimmed room with the panel on top.
-        let panel = theme::modal(wizard.view(app.profile, app.advanced, app.share_border).key("share-wizard").padding(24.0).w_full().max_w(540.0).h_full()).opacity(opened);
+        let panel = theme::modal(wizard.view(app.profile, app.advanced, app.share_border).key("share-wizard").padding(24.0).w_full().max_w(720.0).h_full()).opacity(opened);
         layers = layers.child(theme::backdrop(opened).padding(18.0).items_center().child(panel));
     }
     if let Some((_, help)) = app.permission {

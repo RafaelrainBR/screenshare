@@ -1,5 +1,5 @@
-//! Share wizard, like the web #quality-modal (desktop-native/src/ui/wizard.rs): pick a screen or
-//! window (with thumbnails), the profile and whether to send its audio.
+//! Share wizard (proposal "Assistente A"): tabs for windows and screens over a grid of thumbnails,
+//! the presets as pills with the advanced fields behind "Ajustes", and whether to send its audio.
 use std::collections::HashMap;
 
 use desktop_native::{
@@ -8,10 +8,10 @@ use desktop_native::{
     session::ScreenOptions,
     share::{SharePreset, ShareProfile},
 };
-use rune::{El, ScrollSpec, col, el, row};
+use rune::{Color, El, ScrollSpec, col, el, row};
 
 use super::theme::{self, label, strong};
-use super::{motion, profile};
+use super::{icons, motion, profile};
 use crate::app::{Message, Task};
 
 pub struct Wizard {
@@ -27,6 +27,8 @@ pub struct Wizard {
     pub loading: bool,
     /// The open list (iced's pick_list): the preset, or one of the three fields.
     pub list: Option<List>,
+    /// The tab picked by hand; otherwise the selection's kind decides.
+    pub tab: Option<SourceKind>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +39,7 @@ pub enum List {
 
 impl Wizard {
     pub fn open() -> Self {
-        Self { sources: None, thumbs: HashMap::new(), thumbs_at: HashMap::new(), selected: None, audio: false, loading: true, list: None }
+        Self { sources: None, thumbs: HashMap::new(), thumbs_at: HashMap::new(), selected: None, audio: false, loading: true, list: None, tab: None }
     }
 
     pub fn set_thumbnail(&mut self, id: String, pixels: Option<rune::Pixels>) {
@@ -84,6 +86,10 @@ pub fn load_thumbnails(sources: &[Source]) -> Task {
         })
     }))
 }
+
+/// A tile's width: three in a row of the 720 px panel.
+const TILE: f32 = 208.0;
+const GAP: f32 = 12.0;
 
 fn same(a: &Source, b: &Source) -> bool {
     a.id == b.id && a.pid == b.pid
@@ -140,6 +146,13 @@ impl Wizard {
             None => 0,
         };
         self.selected = Some(sources[next].clone());
+        self.tab = Some(sources[next].kind);
+    }
+
+    /// The open tab: the one picked, else the selection's, else windows when there are any.
+    pub fn tab(&self) -> SourceKind {
+        let windows = self.sources.iter().flatten().any(|s| s.kind == SourceKind::Window);
+        self.tab.or(self.selected.as_ref().map(|s| s.kind)).unwrap_or(if windows { SourceKind::Window } else { SourceKind::Screen })
     }
 
     /// Texts of setShareAudio in InterfaceHandlers.kt.
@@ -167,24 +180,29 @@ impl Wizard {
         let preview = match self.thumbs.get(&source.id) {
             Some(Some(pixels)) => {
                 let shown = self.thumbs_at.get(&source.id).map_or(1.0, |at| motion::progress(*at, motion::ENTER));
-                el().w_full().h(124.0).pixels_fit(pixels, rune::SurfaceFit::Fit).opacity(shown)
+                el().w_full().h_full().pixels_fit(pixels, rune::SurfaceFit::Fit).opacity(shown)
             }
-            Some(None) => el().w_full().h(124.0).center().child(label("Sem preview (janela minimizada?)", 11.0, theme::DIM())),
-            None => el().w_full().h(124.0).center().child(label("Carregando preview…", 11.0, theme::DIM())),
+            Some(None) => el().w_full().h_full().center().child(label("Sem prévia (minimizada?)", 12.0, theme::FAINT())),
+            None => el().w_full().h_full().center().child(label("Carregando prévia…", 12.0, theme::FAINT())),
         };
         let picked = self.selected.as_ref().is_some_and(|s| same(s, source));
-        let tile = col()
+        let mut tile = col()
             .key(format!("source-{}", source.id))
-            .w(240.0)
+            .w(TILE)
             .padding(8.0)
-            .gap(7.0)
-            .radius(7.0)
+            .gap(8.0)
+            .radius(12.0)
             .fill(theme::SURFACE_2())
             .hover_fill(theme::HOVER())
-            .border(1.0, if picked { theme::ACCENT() } else { theme::LINE() })
             .press_scale(0.98)
-            .child(preview)
+            .child(el().w_full().h(TILE * 0.56).radius(8.0).fill(theme::VIDEO()).clip_rounded(8.0).child(preview))
             .child(label(source.title.as_str(), 13.0, theme::TEXT()).nowrap().truncate());
+        tile = if picked {
+            let check = el().size(22.0, 22.0).center().radius(11.0).fill(theme::ACCENT()).child(theme::icon(icons::CHECK, 13.0, theme::ON_ACCENT()));
+            tile.border(2.0, theme::ACCENT()).child(check.pin(None, Some(14.0), Some(14.0), None))
+        } else {
+            tile.border(1.0, theme::LINE())
+        };
         theme::button(tile, Some(Message::Pick(source.id.clone())))
     }
 
@@ -212,87 +230,101 @@ impl Wizard {
         picker
     }
 
-    /// `advanced`: the "Ajustes avançados" section is open.
+    /// `advanced`: the "Ajustes" fields are open.
     /// `border`: the yellow border around a shared window is on (Windows only).
     pub fn view(&self, profile: ShareProfile, advanced: bool, border: bool) -> El {
-        let mut list = col().w_full().gap(8.0);
-        if let Some(sources) = &self.sources {
-            for (kind, caption) in [(SourceKind::Screen, "Telas"), (SourceKind::Window, "Janelas")] {
-                let group: Vec<_> = sources.iter().filter(|s| s.kind == kind).collect();
-                if group.is_empty() {
-                    continue;
-                }
-                list = list.child(strong(caption, 11.0, theme::DIM()));
-                list = list.child(group.into_iter().fold(row().w_full().gap(8.0).flex_wrap(), |tiles, s| tiles.child(self.tile(s))));
-            }
-        }
-        let (audio_title, audio_desc) = self.audio_texts();
-        let audio = row()
-            .w_full()
-            .px(12.0)
-            .py(10.0)
-            .gap(12.0)
-            .center_y()
-            .radius(7.0)
-            .fill(theme::SURFACE_2())
-            .hover_fill(theme::HOVER())
-            .border(1.0, theme::LINE())
-            .child(col().grow(1.0).w(0.0).gap(3.0).child(strong(audio_title, 14.0, theme::TEXT())).child(label(audio_desc, 11.0, theme::DIM()).wrap().shrink()))
-            .child(theme::switch(self.audio));
-        let audio = theme::button(audio, Some(Message::ToggleShareAudio));
+        let tab = self.tab();
+        let count = |kind| self.sources.iter().flatten().filter(|s| s.kind == kind).count();
+        let tabs = [(SourceKind::Window, "Janelas"), (SourceKind::Screen, "Telas")].into_iter().fold(row().w(280.0).padding(3.0).gap(3.0).radius(10.0).fill(theme::BG()), |line, (kind, caption)| {
+            let on = kind == tab;
+            let cell = el()
+                .key(format!("tab-{caption}"))
+                .grow(1.0)
+                .w(0.0)
+                .py(7.0)
+                .center()
+                .radius(7.0)
+                .fill(if on { theme::SURFACE_2() } else { Color::TRANSPARENT })
+                .hover_fill(if on { theme::SURFACE_2() } else { theme::HOVER() })
+                .border(1.0, if on { theme::LINE_2() } else { Color::TRANSPARENT })
+                .child(label(format!("{caption} · {}", count(kind)), 13.0, if on { theme::TEXT() } else { theme::DIM() }));
+            line.child(theme::button(cell, Some(Message::WizardTab(kind))))
+        });
+        let refresh = theme::button(el().px(8.0).py(4.0).radius(6.0).hover_fill(theme::HOVER()).child(label("Atualizar", 13.0, theme::ACCENT())), Some(Message::RefreshSources(true)));
+        let grid = self.sources.iter().flatten().filter(|s| s.kind == tab).fold(row().w_full().gap(GAP).flex_wrap(), |tiles, s| tiles.child(self.tile(s)));
+        let state = self.state();
+
+        // The presets as pills; none is lit once the fields were changed away from all of them.
         let matching = profile::matching(profile);
-        let presets = SharePreset::ALL.into_iter().map(|p| (preset_label(p), matching == Some(p), Message::SetProfile(p.profile()))).collect();
-        let preset = self.pick(List::Preset, matching.map(preset_label), "Personalizado", presets);
-        // #share-quality: a summary that opens the three fields; the native capture keeps the source size.
-        let summary = row()
-            .py(4.0)
-            .gap(8.0)
-            .center_y()
-            .child(label(if advanced { "▾" } else { "▸" }, 14.0, theme::DIM()))
-            .child(strong("Ajustes avançados", 12.0, theme::TEXT()))
-            .child(label(profile::summary(profile), 12.0, theme::DIM()));
-        let mut quality = col().w_full().gap(6.0).child(theme::button(summary, Some(Message::ToggleAdvanced)));
+        let pills = SharePreset::ALL.into_iter().fold(row().gap(6.0), |line, preset| {
+            let on = matching == Some(preset);
+            let pill = el()
+                .px(12.0)
+                .py(7.0)
+                .radius(16.0)
+                .fill(if on { theme::ACCENT().alpha(0.15) } else { theme::SURFACE_2() })
+                .hover_fill(if on { theme::ACCENT().alpha(0.22) } else { theme::HOVER() })
+                .border(1.0, if on { theme::ACCENT() } else { theme::LINE() })
+                .child(label(profile::preset_name(preset), 13.0, theme::TEXT()).nowrap());
+            line.child(theme::button(pill, Some(Message::SetProfile(preset.profile()))).help(preset_label(preset)).help_above())
+        });
+        let tune = row().px(8.0).py(4.0).gap(4.0).center_y().radius(6.0).hover_fill(theme::HOVER()).child(label("Ajustes", 13.0, theme::ACCENT())).child(theme::icon(if advanced { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 13.0, theme::ACCENT()));
+        let quality = row().w_full().gap(10.0).center_y().child(label("Qualidade", 13.0, theme::DIM()).w(76.0)).child(pills).child(el().grow(1.0)).child(theme::button(tune, Some(Message::ToggleAdvanced)));
+        let mut settings = col().w_full().gap(10.0).child(quality);
         if advanced {
+            let mut fields_box = col().w_full().gap(8.0).child(label(profile::summary(profile), 12.0, theme::DIM()));
             let fields = profile::Field::ALL.into_iter().fold(row().w_full().gap(8.0), |line, field| {
                 let options = field.choices().iter().map(|choice| (choice.label, field.current(profile) == Some(*choice), Message::SetProfile(field.set(profile, choice.value)))).collect();
                 let current = field.current(profile).map(|choice| choice.label);
                 line.child(col().grow(1.0).w(0.0).gap(4.0).child(strong(field.title(), 12.0, theme::TEXT())).child(self.pick(List::Field(field), current, "", options)))
             });
-            quality = quality.child(fields);
+            fields_box = fields_box.child(fields);
             if profile.max_bitrate.is_some() {
-                quality = quality.child(label("Acima do seu upload, a imagem trava para todos.", 11.0, theme::DIM()));
+                fields_box = fields_box.child(label("Acima do seu upload, a imagem trava para todos.", 11.0, theme::DIM()));
             }
-            quality = quality.child(label(profile::LIVE_NOTE, 11.0, theme::DIM()).wrap().shrink());
+            fields_box = fields_box.child(label(profile::LIVE_NOTE, 11.0, theme::DIM()).wrap().shrink());
             // The "compartilhando" indicator people can opt into; off by default, as they asked.
             if cfg!(windows) {
                 let tick = el().size(16.0, 16.0).center().radius(4.0).border(1.0, if border { theme::ACCENT() } else { theme::LINE() }).fill(if border { theme::ACCENT() } else { theme::BG() });
                 let check = row().gap(8.0).center_y().child(tick.child(label(if border { "✓" } else { "" }, 12.0, theme::ON_ACCENT()))).child(label("Mostrar uma borda na janela compartilhada", 12.0, theme::TEXT()));
-                quality = quality.child(theme::button(check, Some(Message::ToggleShareBorder)));
+                fields_box = fields_box.child(theme::button(check, Some(Message::ToggleShareBorder)));
             }
+            settings = settings.child(fields_box.padding(12.0).radius(10.0).fill(theme::BG()));
         }
-        let refresh = theme::button(el().px(8.0).py(4.0).radius(6.0).hover_fill(theme::HOVER()).child(label("Atualizar", 13.0, theme::ACCENT())), Some(Message::RefreshSources(true)));
+
+        let (audio_title, audio_desc) = self.audio_texts();
+        let audio = row()
+            .w_full()
+            .py(4.0)
+            .gap(10.0)
+            .center_y()
+            .child(theme::icon(icons::OUTPUT, 18.0, theme::DIM()))
+            .child(col().grow(1.0).w(0.0).gap(1.0).child(label(audio_title, 14.0, theme::TEXT())).child(label(audio_desc, 12.0, theme::FAINT()).wrap().shrink()))
+            .child(theme::switch(self.audio));
+        settings = settings.child(theme::button(audio, Some(Message::ToggleShareAudio)));
+
+        let go = self.selected.as_ref().map_or("Compartilhar".to_owned(), |s| format!("Compartilhar {}", s.title));
         let actions = row()
             .w_full()
             .gap(10.0)
             .center_y()
-            .justify_end()
+            .child(label("Setas escolhem · A áudio · P preset · Enter compartilha", 11.0, theme::FAINT()).nowrap().truncate().grow(1.0).w(0.0))
             .child(theme::secondary("Cancelar", theme::ACCENT(), Message::CloseWizard))
-            .child(theme::primary("Compartilhar", self.options(profile).is_some().then_some(Message::StartShare)));
+            .child(theme::primary(&go, self.options(profile).is_some().then_some(Message::StartShare)).max_w(300.0));
+        let close = theme::button(el().size(32.0, 32.0).center().radius(8.0).hover_fill(theme::HOVER()).child(theme::icon(&["M6 6l12 12M18 6 6 18"], 18.0, theme::DIM())), Some(Message::CloseWizard)).help("Cancelar · Esc");
+        let mut body = col().w_full().gap(10.0).child(grid);
+        if !state.is_empty() {
+            body = body.child(label(state, 12.0, theme::DIM()));
+        }
         col()
             .w_full()
             .h_full()
-            .gap(8.0)
-            .child(label("Compartilhamento de tela", 12.0, theme::DIM()))
-            .child(strong("Preparar compartilhamento", 20.0, theme::TEXT()))
-            .child(label("Escolha a tela ou janela e o áudio que quer enviar.", 14.0, theme::DIM()))
-            .child(label("Setas escolhem · A liga o áudio · P muda o preset · Enter compartilha · Esc cancela", 11.0, theme::FAINT()))
-            .child(row().w_full().center_y().child(strong("O que compartilhar", 12.0, theme::TEXT()).grow(1.0)).child(refresh))
-            .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(list))
-            .child(label(self.state(), 12.0, theme::DIM()))
-            .child(strong("O que você vai mostrar", 12.0, theme::TEXT()))
-            .child(preset)
-            .child(quality)
-            .child(audio)
+            .gap(16.0)
+            .child(row().w_full().center_y().child(strong("O que você quer mostrar?", 20.0, theme::TEXT()).grow(1.0)).child(close))
+            .child(row().w_full().gap(8.0).center_y().child(tabs).child(el().grow(1.0)).child(refresh))
+            .child(col().w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
+            .child(theme::rule())
+            .child(settings)
             .child(actions)
     }
 }
@@ -335,6 +367,16 @@ mod tests {
         assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::Application);
         w.audio = false;
         assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::None);
+    }
+
+    #[test]
+    fn the_tab_follows_the_selection_until_picked() {
+        let mut w = wizard();
+        assert_eq!(w.tab(), SourceKind::Window, "windows first when there are any");
+        w.step(1);
+        assert_eq!(w.tab(), SourceKind::Screen);
+        w.tab = Some(SourceKind::Window);
+        assert_eq!(w.tab(), SourceKind::Window);
     }
 
     #[test]

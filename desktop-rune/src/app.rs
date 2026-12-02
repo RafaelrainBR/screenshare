@@ -72,6 +72,8 @@ pub enum Message {
     ToggleAdvanced,
     /// Opens one of the wizard's lists (iced's pick_list), or closes it.
     WizardList(Option<ui::wizard::List>),
+    /// Windows or screens in the share wizard.
+    WizardTab(desktop_native::sources::SourceKind),
     /// "Sons ao entrar, sair e compartilhar" in the output picker.
     ToggleRoomSounds,
     /// "Enviar estatísticas de uso anônimas" in the output picker.
@@ -964,6 +966,11 @@ pub fn update(app: &mut App, message: Message) -> Task {
             app.share_menu = None;
         }
         Message::ToggleAdvanced => app.advanced = !app.advanced,
+        Message::WizardTab(kind) => {
+            if let Some(wizard) = &mut app.wizard {
+                wizard.tab = Some(kind);
+            }
+        }
         Message::WizardList(list) => {
             if let Some(wizard) = &mut app.wizard {
                 wizard.list = list;
