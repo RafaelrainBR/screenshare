@@ -36,6 +36,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v7
+      # The Rune UI (desktop-rune, on the rune branch) when the branch has it, else the iced app.
+      - run: echo "APP=$([ -f desktop-rune/Cargo.toml ] && echo desktop-rune || echo desktop-native)" >> "$GITHUB_ENV"
       - name: Install Rust
         run: |
           rustup update stable --no-self-update
@@ -45,16 +47,16 @@ jobs:
           # The same key as release-native.yml's macOS build.
           shared-key: native
           workspaces: |
-            desktop-native -> target
+            ${{ env.APP }} -> target
             desktop-capture -> target
           save-if: ${{ github.event_name == 'push' }}
       - name: Test capture
         run: cargo test --release --locked --manifest-path desktop-capture/Cargo.toml
       - name: Test
-        working-directory: desktop-native
+        working-directory: ${{ env.APP }}
         run: cargo test --release --locked
       - name: Build
-        working-directory: desktop-native
+        working-directory: ${{ env.APP }}
         run: cargo build --release --locked
       - name: Import signing certificate
         env:
@@ -63,4 +65,4 @@ jobs:
         run: bash desktop-native/scripts/import-macos-cert.sh
       # The same .app and tar.gz the release publishes, signed and verified.
       - name: Package
-        run: bash desktop-native/scripts/bundle-macos.sh 0.0.0 "$RUNNER_TEMP/bundle" && ls -la "$RUNNER_TEMP/bundle"
+        run: BIN="$PWD/$APP/target/release/$APP" bash desktop-native/scripts/bundle-macos.sh 0.0.0 "$RUNNER_TEMP/bundle" && ls -la "$RUNNER_TEMP/bundle"
