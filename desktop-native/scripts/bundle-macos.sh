@@ -11,7 +11,8 @@ APP="$OUT/Screenshare nativo.app"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$TARGET/release/desktop-native" "$APP/Contents/MacOS/Screenshare-native"
+# BIN: the binary to wrap (desktop-rune's on the rune branch).
+cp "${BIN:-$TARGET/release/desktop-native}" "$APP/Contents/MacOS/Screenshare-native"
 cp "$ROOT/desktop-native/icons/icon.icns" "$APP/Contents/Resources/icon.icns"
 # The usage texts are the old Tauri app's Info.plist; without them macOS denies
 # the camera and microphone. 14.2 is desktop-capture's Swift target.
