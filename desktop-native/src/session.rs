@@ -210,6 +210,8 @@ pub struct SessionView {
     pub audio_error: Option<String>,
     /// Socket ids speaking now, the local one included (web setUserSpeaking).
     pub speaking: BTreeSet<String>,
+    /// The local microphone's latest `audioLevel` (0..1), for the device picker's meter.
+    pub local_level: f64,
     /// The latest `screenQuality` peers (quality::samples) and how many arrived, for the UI to read once.
     pub screen_quality: Value,
     pub screen_quality_count: u64,
@@ -1046,6 +1048,7 @@ async fn run_inner(
                             let mut view = ui.view.lock().unwrap();
                             if kind == "audioLevels" {
                                 view.speaking = speaking(&event, session.identity(), view.microphone_enabled);
+                                view.local_level = event["local"].as_f64().unwrap_or(0.0);
                             }
                             if kind == "screenQuality" {
                                 view.screen_quality = event.get("peers").cloned().unwrap_or_default();

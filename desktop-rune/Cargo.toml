@@ -1,0 +1,53 @@
+[package]
+name = "desktop-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# The desktop app's UI in Rune, migrating from iced (desktop-native/src/main.rs and ui/).
+# Its own workspace, so Rune's patches apply.
+[workspace]
+
+[dependencies]
+# Without Rune's bundled Inter (the app registers Barlow), spellcheck dictionaries and Ogg audio,
+# which the iced app never had: a smaller exe.
+rune = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8", default-features = false, features = ["accessibility", "dbus", "metal-backend", "png", "svg", "wayland-csd-title"] }
+resvg = "0.45.1"
+# The engine (session, capture, WebRTC) without the iced app.
+desktop-native = { path = "../desktop-native", default-features = false }
+# What the iced app's startup, telemetry, tray, updater and sounds modules use (included with #[path]),
+# at desktop-native's versions, so nothing new enters the tree.
+desktop-capture = { path = "../desktop-capture" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+tokio = { version = "1.49.0", features = ["macros", "rt-multi-thread", "time"] }
+rand = "0.9.5"
+time = { version = "0.3", features = ["formatting"] }
+ring = "0.17"
+tray-icon = "0.21"
+image = { version = "0.25", default-features = false, features = ["png"] }
+sentry = { version = "0.49.3", features = ["minidump"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json"] }
+# "Copiar link": already in the tree through Rune.
+arboard = "3.7"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Time", "Win32_Media_Audio", "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_Security", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "7940c8375d75654e9e8c8c097418949cb2e9c8c8" }
+
+[profile.release]
+# As desktop-native: file and line numbers in Sentry stack traces, from the PDB.
+debug = "line-tables-only"

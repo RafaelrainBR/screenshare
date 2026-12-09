@@ -6,6 +6,8 @@ edition = "2024"
 publish = false
 
 [features]
+# The iced app (src/main.rs, src/ui); desktop-rune uses the engine without it.
+default = ["iced"]
 synthetic-test = []
 
 [dependencies]
@@ -27,7 +29,7 @@ ring = "0.17"
 # The desktop app (iced, tray, capture, updater); Android builds only the engine (android/engine).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-native-roots"] }
-iced = { version = "0.14", features = ["advanced", "image", "svg", "tokio"] }
+iced = { version = "0.14", features = ["advanced", "image", "svg", "tokio"], optional = true }
 desktop-capture = { path = "../desktop-capture" }
 tray-icon = "0.21"
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -48,6 +50,11 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Time
 libc = "0.2"
 # The macOS camera through AVFoundation; it also asks for the camera permission.
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-avfoundation"] }
+
+[[bin]]
+name = "desktop-native"
+path = "src/main.rs"
+required-features = ["iced"]
 
 [profile.release]
 # File and line numbers in Sentry's stack traces: the PDB the release workflow uploads (docs/native-desktop-plan.md, F7).
