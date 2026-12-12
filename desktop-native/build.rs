@@ -13,6 +13,6 @@ fn main() {
         println!("cargo:rustc-link-arg=delayimp.lib");
         // Without an embedded icon the exe, the taskbar and a pinned shortcut show no app icon.
         #[cfg(windows)]
-        winresource::WindowsResource::new().set_icon("icons/icon.ico").compile().expect("embed icon.ico");
+        winresource::WindowsResource::new().set_icon("../desktop-native/icons/icon.ico").compile().expect("embed icon.ico");
     }
 }
