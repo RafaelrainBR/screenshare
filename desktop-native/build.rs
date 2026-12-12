@@ -11,5 +11,8 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg=/DELAYLOAD:nvcuda.dll");
         println!("cargo:rustc-link-arg=delayimp.lib");
+        // Without an embedded icon the exe, the taskbar and a pinned shortcut show no app icon.
+        #[cfg(windows)]
+        winresource::WindowsResource::new().set_icon("icons/icon.ico").compile().expect("embed icon.ico");
     }
 }
