@@ -76,6 +76,8 @@ mod output {
                     // SAFETY: COM and WASAPI calls on this thread only; buffers come from the render client.
                     let result = unsafe { render(device.as_deref(), &render_queues, &render_stop, &ready_tx) };
                     if let Err(error) = result {
+                        // Also after a start: a device that goes away ends the output here, silently but for this line.
+                        eprintln!("fallback audio: stopped: {error}");
                         let _ = ready_tx.send(Err(error.to_string()));
                     }
                 })
@@ -138,9 +140,10 @@ mod output {
         use windows::Win32::{
             Media::Audio::{
                 AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioClient,
-                IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eConsole, eRender,
+                IAudioRenderClient, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eConsole, eRender,
+                Endpoints::IAudioEndpointVolume,
             },
-            System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
+            System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree},
         };
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -150,6 +153,24 @@ mod output {
                 None => devices.GetDefaultAudioEndpoint(eRender, eConsole)?,
             };
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
+            // SCREENSHARE-NATIVE-G still heard nothing through this output: the log says why next time.
+            let mix_format = client.GetMixFormat()?;
+            let (channels, rate, bits, tag) = { let f = *mix_format; (f.nChannels, f.nSamplesPerSec, f.wBitsPerSample, f.wFormatTag) };
+            CoTaskMemFree(Some(mix_format.cast_const().cast()));
+            // What libwebrtc's ADM asks for first (16-bit 48 kHz stereo, no conversion): S_FALSE or an error means it refuses.
+            let plain = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_PCM as u16, nChannels: 2, nSamplesPerSec: 48_000, nAvgBytesPerSec: 192_000, nBlockAlign: 4, wBitsPerSample: 16, cbSize: 0 };
+            let mut closest: *mut WAVEFORMATEX = std::ptr::null_mut();
+            let plain_verdict = client.IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, &plain, Some(&mut closest));
+            if !closest.is_null() {
+                CoTaskMemFree(Some(closest.cast_const().cast()));
+            }
+            let endpoint_volume = endpoint.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok();
+            let endpoint_muted = endpoint_volume.as_ref().and_then(|volume| volume.GetMute().ok()).map(|muted| muted.as_bool());
+            let endpoint_level = endpoint_volume.as_ref().and_then(|volume| volume.GetMasterVolumeLevelScalar().ok());
+            eprintln!(
+                "fallback audio: {} device, mix {channels} ch {rate} Hz {bits}-bit tag {tag:#x}; 16-bit 48 kHz stereo: {plain_verdict:?}; device muted {endpoint_muted:?} volume {endpoint_level:?}",
+                if device.is_some() { "chosen" } else { "default" }
+            );
             let block = (CHANNELS * 2) as u16;
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -165,14 +186,30 @@ mod output {
             let renderer: IAudioRenderClient = client.GetService()?;
             let size = client.GetBufferSize()?;
             client.Start()?;
+            // This app's own line in the Windows volume mixer.
+            let session = client.GetService::<ISimpleAudioVolume>().ok();
+            eprintln!(
+                "fallback audio: playing; app muted {:?} volume {:?}",
+                session.as_ref().and_then(|s| s.GetMute().ok()).map(|muted| muted.as_bool()),
+                session.as_ref().and_then(|s| s.GetMasterVolume().ok())
+            );
             let _ = ready.send(Ok(()));
+            // Every 5 s: what reached the device, so silence in the room tells "nothing to play" from "played, not heard".
+            let (mut written, mut peak, mut since) = (0u64, 0u16, std::time::Instant::now());
             while !stop.load(Ordering::Acquire) {
                 let frames = size.saturating_sub(client.GetCurrentPadding()?);
                 if frames > 0 {
                     let mixed = mix(&mut queues.lock().unwrap(), frames as usize * CHANNELS);
+                    written += u64::from(frames);
+                    peak = mixed.iter().map(|sample| sample.unsigned_abs()).fold(peak, u16::max);
                     let buffer = renderer.GetBuffer(frames)?;
                     std::ptr::copy_nonoverlapping(mixed.as_ptr(), buffer.cast::<i16>(), mixed.len());
                     renderer.ReleaseBuffer(frames, 0)?;
+                }
+                if since.elapsed() >= Duration::from_secs(5) {
+                    let tracks = queues.lock().unwrap().iter().map(|(_, (gain, _))| format!("{:.0}%", gain * 100.0)).collect::<Vec<_>>().join(" ");
+                    eprintln!("fallback audio: {written} frames in 5 s, peak {peak}, tracks [{tracks}]");
+                    (written, peak, since) = (0, 0, std::time::Instant::now());
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
