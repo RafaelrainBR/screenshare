@@ -1490,7 +1490,9 @@ fn run_worker(
                     }
                     // Kept for a peer whose connection is not up yet: its tracks pick the volume up on arrival.
                     Command::SetPeerVolume { peer_id, volume, screen } => {
-                        voices.lock().unwrap().set_volume(&peer_id, volume, screen);
+                        let applied = voices.lock().unwrap().set_volume(&peer_id, volume, screen);
+                        // In the feedback log: a screen volume that reached no track shows its audio was filed as a voice.
+                        eprintln!("volume: {} {:.0}% on {applied} track(s)", if screen { "screen" } else { "voice" }, volume * 100.0);
                         Ok(())
                     }
                     Command::GetStats => peers
