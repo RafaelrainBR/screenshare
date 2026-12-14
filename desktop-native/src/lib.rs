@@ -1917,7 +1917,9 @@ fn run_worker(
                                     fallback = None;
                                     // The platform output already failed in this session: straight to ours.
                                     if platform_playout_broken {
-                                        fallback = fallback_audio::Output::start(device_id.clone(), runtime.handle().clone()).ok();
+                                        fallback = fallback_audio::Output::start(device_id.clone(), runtime.handle().clone())
+                                            .inspect_err(|error| eprintln!("fallback audio: did not start: {error}"))
+                                            .ok();
                                         if let Some(started) = &mut fallback {
                                             started.sync(voices.lock().unwrap().gains());
                                         }
