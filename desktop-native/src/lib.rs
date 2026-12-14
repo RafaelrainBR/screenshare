@@ -43,6 +43,8 @@ pub mod share;
 pub mod sources;
 mod voice;
 mod playout;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod fallback_audio;
 use share::{ShareProfile, share_bitrate};
 
 #[cfg(not(feature = "synthetic-test"))]
@@ -1021,6 +1023,14 @@ fn run_worker(
     // Filled by on_track on libwebrtc's thread, read here for levels and mute.
     let voices = Arc::new(std::sync::Mutex::new(voice::Voices::default()));
     let mut playout_watchdog = playout::Watchdog::default();
+    // Windows: the room sound through our own WASAPI output, once the platform ADM failed to open
+    // the speakers in this session (fallback_audio.rs).
+    #[cfg(windows)]
+    let mut fallback: Option<fallback_audio::Output> = None;
+    #[cfg(windows)]
+    let mut platform_playout_broken = false;
+    #[cfg(windows)]
+    let mut output_device: Option<String> = None;
     loop {
         #[cfg(not(feature = "synthetic-test"))]
         while let Ok(capture_event) = capture_receiver.try_recv() {
@@ -1425,6 +1435,11 @@ fn run_worker(
                     #[cfg(feature = "synthetic-test")]
                     Command::StartCamera { .. } | Command::StopCamera | Command::ListCameras => Err("UNSUPPORTED: camera in synthetic tests".into()),
                     Command::GetAudioLevels => {
+                        // Four times a second: a voice that just arrived joins the fallback mix quickly.
+                        #[cfg(windows)]
+                        if let Some(fallback) = &mut fallback {
+                            fallback.sync(voices.lock().unwrap().gains());
+                        }
                         let voices = voices.lock().unwrap();
                         let targets: Vec<_> = peers.iter().map(|(peer_id, peer)| (peer_id.clone(), peer.clone(), voices.ids(peer_id))).collect();
                         let output = output.clone();
@@ -1523,6 +1538,23 @@ fn run_worker(
                                     factory.set_adm_playout_enabled(false);
                                     factory.set_adm_playout_enabled(true);
                                     event(&output, json!({"event":"error","code":"PLAYOUT_STALLED","message":format!("remote audio arrives but does not play; output restarted (initialized before {initialized}, after {})", factory.playout_is_initialized())}));
+                                    // The device still refused InitPlayout: play the room ourselves (SCREENSHARE-NATIVE-G).
+                                    #[cfg(windows)]
+                                    if !factory.playout_is_initialized() {
+                                        platform_playout_broken = true;
+                                        factory.set_adm_playout_enabled(false);
+                                        match fallback_audio::Output::start(output_device.clone(), runtime.handle().clone()) {
+                                            Ok(mut started) => {
+                                                started.sync(voices.lock().unwrap().gains());
+                                                fallback = Some(started);
+                                                event(&output, json!({"event":"error","code":"PLAYOUT_FALLBACK","message":"the platform output did not open; playing through the fallback output"}));
+                                            }
+                                            Err(error) => {
+                                                factory.set_adm_playout_enabled(true);
+                                                event(&output, json!({"event":"error","code":"PLAYOUT_FALLBACK","message":format!("the fallback output did not start either: {error}")}));
+                                            }
+                                        }
+                                    }
                                 }
                                 playout::Action::Report => {
                                     event(&output, json!({"event":"error","code":"PLAYOUT_STALLED","message":format!("remote audio still does not play after the restart (initialized {}, output devices {})", factory.playout_is_initialized(), factory.playout_devices())}));
@@ -1861,6 +1893,10 @@ fn run_worker(
                         enabled,
                     } => {
                         if !enabled {
+                            #[cfg(windows)]
+                            {
+                                fallback = None;
+                            }
                             factory.set_adm_playout_enabled(false);
                             if factory.adm_playout_enabled() { result_event(&output, request_id, Err("DEVICE_LOST: playout did not stop".into())); continue; }
                             event(&output, json!({"event":"outputState","enabled":false,"deviceId":null,"requestId":request_id}));
@@ -1873,8 +1909,24 @@ fn run_worker(
                                 audio_device_index(id, (0..factory.playout_devices().max(0) as u16).map(|index| factory.playout_device_guid(index)))
                                     .is_some_and(|index| factory.set_playout_device(index))
                             }) {
-                                factory.set_adm_playout_enabled(true);
-                                if !factory.adm_playout_enabled() { result_event(&output, request_id, Err("DEVICE_LOST: playout state was not applied".into())); continue; }
+                                #[cfg(windows)]
+                                {
+                                    output_device.clone_from(&device_id);
+                                    fallback = None;
+                                    // The platform output already failed in this session: straight to ours.
+                                    if platform_playout_broken {
+                                        fallback = fallback_audio::Output::start(device_id.clone(), runtime.handle().clone()).ok();
+                                        if let Some(started) = &mut fallback {
+                                            started.sync(voices.lock().unwrap().gains());
+                                        }
+                                    }
+                                }
+                                #[cfg(windows)]
+                                let ours = fallback.is_some();
+                                #[cfg(not(windows))]
+                                let ours = false;
+                                factory.set_adm_playout_enabled(!ours);
+                                if !ours && !factory.adm_playout_enabled() { result_event(&output, request_id, Err("DEVICE_LOST: playout state was not applied".into())); continue; }
                                 event(&output, json!({"event":"outputState","enabled":true,"deviceId":device_id,"requestId":request_id}));
                                 Ok(())
                             } else {

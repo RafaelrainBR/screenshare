@@ -87,6 +87,20 @@ impl Voices {
         self.tracks.values().chain(self.screens.values()).flatten().filter(|track| !track.enabled()).map(RtcAudioTrack::id).collect()
     }
 
+    /// Every remote audio track with the gain it plays at: 0 when switched off here.
+    pub fn gains(&self) -> Vec<(RtcAudioTrack, f64)> {
+        let gains = |tracks: &HashMap<String, Vec<RtcAudioTrack>>, volumes: &HashMap<String, f64>| {
+            tracks
+                .iter()
+                .flat_map(|(peer, tracks)| tracks.iter().map(move |track| (peer, track)))
+                .map(|(peer, track)| (track.clone(), if track.enabled() { volumes.get(peer).copied().unwrap_or(1.0) } else { 0.0 }))
+                .collect::<Vec<_>>()
+        };
+        let mut all = gains(&self.tracks, &self.volumes);
+        all.extend(gains(&self.screens, &self.screen_volumes));
+        all
+    }
+
     pub fn ids(&self, peer: &str) -> HashSet<String> {
         self.tracks.get(peer).into_iter().flatten().map(RtcAudioTrack::id).collect()
     }
