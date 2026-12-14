@@ -82,6 +82,11 @@ impl Voices {
         }
     }
 
+    /// Remote audio switched off here ("Silenciar", volume 0): it plays silence on purpose.
+    pub fn disabled(&self) -> HashSet<String> {
+        self.tracks.values().chain(self.screens.values()).flatten().filter(|track| !track.enabled()).map(RtcAudioTrack::id).collect()
+    }
+
     pub fn ids(&self, peer: &str) -> HashSet<String> {
         self.tracks.get(peer).into_iter().flatten().map(RtcAudioTrack::id).collect()
     }

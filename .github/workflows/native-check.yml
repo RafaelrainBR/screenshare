@@ -55,6 +55,11 @@ jobs:
       - name: Test
         working-directory: ${{ env.APP }}
         run: cargo test --release --locked
+      # The engine's own unit tests (desktop-native's lib), with the features the app builds it with.
+      - name: Test engine
+        if: env.APP == 'desktop-rune'
+        working-directory: desktop-rune
+        run: cargo test --release --locked -p desktop-native --lib
       - name: Build
         working-directory: ${{ env.APP }}
         run: cargo build --release --locked

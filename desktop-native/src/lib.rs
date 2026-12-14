@@ -42,6 +42,7 @@ pub mod session;
 pub mod share;
 pub mod sources;
 mod voice;
+mod playout;
 use share::{ShareProfile, share_bitrate};
 
 #[cfg(not(feature = "synthetic-test"))]
@@ -727,6 +728,7 @@ fn stats_snapshot(runtime: &Runtime, peer: &PeerConnection) -> Result<serde_json
                 "frameWidth": value.inbound.frame_width,
                 "frameHeight": value.inbound.frame_height,
                 "totalAudioEnergy": value.inbound.total_audio_energy,
+                "trackIdentifier": value.inbound.track_identifier,
             })),
             RtcStats::OutboundRtp(value) => outbound.push(json!({
                 "kind": value.stream.kind,
@@ -1018,6 +1020,7 @@ fn run_worker(
     let mut microphone_enabled = false;
     // Filled by on_track on libwebrtc's thread, read here for levels and mute.
     let voices = Arc::new(std::sync::Mutex::new(voice::Voices::default()));
+    let mut playout_watchdog = playout::Watchdog::default();
     loop {
         #[cfg(not(feature = "synthetic-test"))]
         while let Ok(capture_event) = capture_receiver.try_recv() {
@@ -1506,7 +1509,25 @@ fn run_worker(
                                 "pendingIce": pending_ice.values().map(Vec::len).sum::<usize>(),
                                 "microphoneSenders": peer_media.values().filter(|media| media.microphone.is_some()).count(),
                                 "admReferences": usize::from(adm_acquired),
+                                // A feedback report's log tells a device that never opened from a muted room.
+                                "outputEnabled": factory.adm_playout_enabled(),
+                                "playoutInitialized": factory.playout_is_initialized(),
                             });
+                            let audio: Vec<_> = snapshots.iter().flat_map(|peer| playout::audio(&peer["snapshot"])).collect();
+                            let off = voices.lock().unwrap().disabled();
+                            match playout_watchdog.tick(&audio, &off, factory.adm_playout_enabled()) {
+                                playout::Action::None => {}
+                                playout::Action::Restart => {
+                                    let initialized = factory.playout_is_initialized();
+                                    // Off and on again: the platform ADM stops, then runs InitPlayout and StartPlayout anew.
+                                    factory.set_adm_playout_enabled(false);
+                                    factory.set_adm_playout_enabled(true);
+                                    event(&output, json!({"event":"error","code":"PLAYOUT_STALLED","message":format!("remote audio arrives but does not play; output restarted (initialized before {initialized}, after {})", factory.playout_is_initialized())}));
+                                }
+                                playout::Action::Report => {
+                                    event(&output, json!({"event":"error","code":"PLAYOUT_STALLED","message":format!("remote audio still does not play after the restart (initialized {}, output devices {})", factory.playout_is_initialized(), factory.playout_devices())}));
+                                }
+                            }
                             #[cfg(feature = "synthetic-test")]
                             let resources = {
                                 let mut resources = resources;
