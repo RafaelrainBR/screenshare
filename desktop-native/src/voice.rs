@@ -59,15 +59,18 @@ impl Voices {
         self.screen_volumes.remove(peer);
     }
 
-    pub fn set_volume(&mut self, peer: &str, volume: f64, screen: bool) {
+    /// How many tracks took it: 0 is a volume kept for tracks still to come.
+    pub fn set_volume(&mut self, peer: &str, volume: f64, screen: bool) -> usize {
         let (tracks, volumes) = if screen { (&self.screens, &mut self.screen_volumes) } else { (&self.tracks, &mut self.volumes) };
         volumes.insert(peer.to_owned(), volume);
         if !screen {
             self.muted.remove(peer);
         }
-        for track in tracks.get(peer).into_iter().flatten() {
+        let tracks = tracks.get(peer).map_or(&[][..], Vec::as_slice);
+        for track in tracks {
             apply(track, volume);
         }
+        tracks.len()
     }
 
     /// A disabled remote audio track plays silence: libwebrtc sets its output volume to 0.
@@ -85,6 +88,20 @@ impl Voices {
     /// Remote audio switched off here ("Silenciar", volume 0): it plays silence on purpose.
     pub fn disabled(&self) -> HashSet<String> {
         self.tracks.values().chain(self.screens.values()).flatten().filter(|track| !track.enabled()).map(RtcAudioTrack::id).collect()
+    }
+
+    /// Every remote audio track with the gain it plays at: 0 when switched off here.
+    pub fn gains(&self) -> Vec<(RtcAudioTrack, f64)> {
+        let gains = |tracks: &HashMap<String, Vec<RtcAudioTrack>>, volumes: &HashMap<String, f64>| {
+            tracks
+                .iter()
+                .flat_map(|(peer, tracks)| tracks.iter().map(move |track| (peer, track)))
+                .map(|(peer, track)| (track.clone(), if track.enabled() { volumes.get(peer).copied().unwrap_or(1.0) } else { 0.0 }))
+                .collect::<Vec<_>>()
+        };
+        let mut all = gains(&self.tracks, &self.volumes);
+        all.extend(gains(&self.screens, &self.screen_volumes));
+        all
     }
 
     pub fn ids(&self, peer: &str) -> HashSet<String> {
@@ -138,5 +155,98 @@ mod tests {
         ];
         assert_eq!(levels(&stats, &voices), (0.2, 0.3), "screen audio and video never count as speaking");
         assert_eq!(levels(&[], &voices), (0.0, 0.0));
+    }
+
+    /// A shared screen's audio, sent as attach_real_screen does (video, then audio, stream "screen"):
+    /// on_track must file it as the screen's audio, and its volume must change what plays.
+    #[test]
+    #[ignore = "two peer connections over loopback, ~10 s"]
+    fn a_screen_volume_changes_what_plays() {
+        use std::time::{Duration, Instant};
+
+        use libwebrtc::{
+            audio_frame::AudioFrame,
+            audio_source::{AudioSourceOptions, native::NativeAudioSource},
+            ice_candidate::IceCandidate,
+            media_stream_track::MediaStreamTrack,
+            peer_connection::OfferOptions,
+            peer_connection_factory::{PeerConnectionFactory, RtcConfiguration, native::PeerConnectionFactoryExt},
+            rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit},
+            video_source::{VideoResolution, native::NativeVideoSource},
+        };
+
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let sender = PeerConnectionFactory::default();
+            let viewer = PeerConnectionFactory::default();
+            viewer.set_adm_playout_enabled(false);
+            let alice = sender.create_peer_connection(RtcConfiguration::default()).unwrap();
+            let bob = viewer.create_peer_connection(RtcConfiguration::default()).unwrap();
+            let video = NativeVideoSource::new(VideoResolution { width: 64, height: 64 }, true);
+            let audio = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 0);
+            let init = || RtpTransceiverInit { direction: RtpTransceiverDirection::SendRecv, stream_ids: vec!["screen".into()], send_encodings: Vec::new() };
+            alice.add_transceiver(sender.create_video_track("screen", video).into(), init()).unwrap();
+            alice.add_transceiver(sender.create_audio_track("screen-audio", audio.clone()).into(), init()).unwrap();
+            let voices = std::sync::Arc::new(std::sync::Mutex::new(Voices::default()));
+            let track_voices = voices.clone();
+            bob.on_track(Some(Box::new(move |event| {
+                if let MediaStreamTrack::Audio(track) = event.track {
+                    // As lib.rs's on_track.
+                    if event.streams.first().is_none_or(|stream| stream.video_tracks().is_empty()) {
+                        track_voices.lock().unwrap().add("alice", track);
+                    } else {
+                        track_voices.lock().unwrap().add_screen("alice", track);
+                    }
+                }
+            })));
+            let (to_bob, from_alice) = std::sync::mpsc::channel();
+            let (to_alice, from_bob) = std::sync::mpsc::channel();
+            alice.on_ice_candidate(Some(Box::new(move |c| drop(to_bob.send((c.sdp_mid(), c.sdp_mline_index(), c.candidate()))))));
+            bob.on_ice_candidate(Some(Box::new(move |c| drop(to_alice.send((c.sdp_mid(), c.sdp_mline_index(), c.candidate()))))));
+            let offer = alice.create_offer(OfferOptions::default()).await.unwrap();
+            alice.set_local_description(offer.clone()).await.unwrap();
+            bob.set_remote_description(offer).await.unwrap();
+            let answer = bob.create_answer(Default::default()).await.unwrap();
+            bob.set_local_description(answer.clone()).await.unwrap();
+            alice.set_remote_description(answer).await.unwrap();
+
+            let mut phase = 0f64;
+            let mut energy_over = async |seconds: u64| {
+                let energy = async || {
+                    bob.get_stats().await.unwrap().into_iter().find_map(|stat| match stat {
+                        RtcStats::InboundRtp(value) if value.stream.kind == "audio" => Some(value.inbound.total_audio_energy),
+                        _ => None,
+                    }).unwrap_or(0.0)
+                };
+                let start_energy = energy().await;
+                let start = Instant::now();
+                while start.elapsed() < Duration::from_secs(seconds) {
+                    while let Ok((mid, index, candidate)) = from_alice.try_recv() {
+                        let _ = bob.add_ice_candidate(IceCandidate::parse(&mid, index, &candidate).unwrap()).await;
+                    }
+                    while let Ok((mid, index, candidate)) = from_bob.try_recv() {
+                        let _ = alice.add_ice_candidate(IceCandidate::parse(&mid, index, &candidate).unwrap()).await;
+                    }
+                    let data: Vec<i16> = (0..480).map(|_| { phase += std::f64::consts::TAU * 440.0 / 48_000.0; (phase.sin() * 8_000.0) as i16 }).collect();
+                    let _ = audio.capture_frame(&AudioFrame { data: data.as_slice().into(), sample_rate: 48_000, num_channels: 1, samples_per_channel: 480 }).await;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                energy().await - start_energy
+            };
+            energy_over(2).await;
+            let full = energy_over(3).await;
+            {
+                let voices = voices.lock().unwrap();
+                assert_eq!((voices.tracks.len(), voices.screens.len()), (0, 1), "filed as the screen's audio, not a voice");
+            }
+            voices.lock().unwrap().set_volume("alice", 0.2, true);
+            energy_over(1).await;
+            let quiet = energy_over(3).await;
+            eprintln!("screen audio energy over 3 s: {full:.4} at 100%, {quiet:.4} at 20%");
+            assert!(full > 0.0);
+            // Energy is power: 20% volume is 4% of it.
+            assert!(quiet < full * 0.1, "the volume did not change what plays: {full:.4} -> {quiet:.4}");
+            alice.close();
+            bob.close();
+        });
     }
 }
