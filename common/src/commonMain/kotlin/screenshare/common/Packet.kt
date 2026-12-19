@@ -118,6 +118,18 @@ sealed class Packet {
         val problem: String? = null,
     ) : Packet()
 
+    /**
+     * Everything this client shares now (at most [ScreenShareInfo.MAX]), replacing the last list; empty when none.
+     * Sent only after [ClientVersions] arrived: older servers reject it.
+     */
+    @Serializable
+    @SerialName("send-screen-shares")
+    data class SendScreenShares(
+        @SerialName("rid")
+        val roomId: String,
+        val shares: List<ScreenShareInfo>,
+    ) : Packet()
+
     // Server messages
     @Serializable
     @SerialName("user-connected")
@@ -168,6 +180,29 @@ sealed class Packet {
         @SerialName("sid")
         val socketId: String,
         val problem: String? = null,
+    ) : Packet()
+
+    /**
+     * Each user's clientVersion by socket id, to clientVersion 5+ on join and whenever someone joins or leaves.
+     * A sharer sends its extra screens only to peers of version 5+; older ones decode one screen per person.
+     */
+    @Serializable
+    @SerialName("client-versions")
+    data class ClientVersions(
+        @SerialName("rid")
+        val roomId: String,
+        val versions: Map<String, Int>,
+    ) : Packet()
+
+    /** One user's [SendScreenShares] list (empty: none); to clientVersion 5+ only, and on join for each sharer. */
+    @Serializable
+    @SerialName("screen-shares")
+    data class ScreenShares(
+        @SerialName("rid")
+        val roomId: String,
+        @SerialName("sid")
+        val socketId: String,
+        val shares: List<ScreenShareInfo>,
     ) : Packet()
 
     @Serializable
@@ -300,6 +335,7 @@ sealed class Packet {
             is StartCameraShare,
             is StopCameraShare,
             is SendShareQuality,
+            is SendScreenShares,
             -> CLIENT
 
             is RoomJoined,
@@ -319,6 +355,8 @@ sealed class Packet {
             is CameraShareStopped,
             is ShareQualities,
             is ShareQuality,
+            is ClientVersions,
+            is ScreenShares,
             -> SERVER
         }
 }
@@ -337,6 +375,28 @@ data class IceServer(
     val username: String = "",
     val credential: String = "",
 )
+
+/**
+ * One of a person's screen shares. [streamId] is the WebRTC stream its video (and audio, if [audio]) arrives on;
+ * [label] is "Tela 1" or the app's name, never a window title. [kind] is "screen" or "window".
+ */
+@Serializable
+data class ScreenShareInfo(
+    val streamId: String,
+    val label: String,
+    val kind: String,
+    val audio: Boolean = false,
+) {
+    companion object {
+        const val MAX = 3
+        const val MAX_LABEL = 40
+        const val MAX_STREAM_ID = 64
+        val KINDS = setOf("screen", "window")
+    }
+}
+
+/** First clientVersion that understands several screens per person (client-versions, screen-shares). */
+const val MULTI_SCREEN_VERSION = 5
 
 /** What limits a sharer's encoder, as [Packet.SendShareQuality] carries it. */
 object ShareProblem {
