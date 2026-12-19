@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import screenshare.common.MULTI_SCREEN_VERSION
 import screenshare.common.Packet
 
 class WebsocketService(
@@ -114,7 +115,7 @@ class WebsocketService(
         roomId: String,
         username: String,
     ) {
-        val join = Packet.JoinRoom(roomId, username, clientVersion = 4)
+        val join = Packet.JoinRoom(roomId, username, clientVersion = MULTI_SCREEN_VERSION)
         lastJoin = join
         joinedRoomId = null
         session?.send(Text(Json.encodeToString<Packet>(join)))

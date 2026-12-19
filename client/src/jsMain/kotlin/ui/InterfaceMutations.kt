@@ -243,6 +243,7 @@ object InterfaceMutations {
         stream: MediaStream,
         username: String,
         isLocal: Boolean,
+        ownerId: String = tileId,
     ) {
         val existingTile = document.getElementById("screen-tile-$tileId")
         if (existingTile != null) {
@@ -256,7 +257,7 @@ object InterfaceMutations {
             (existingTile as? HTMLElement)?.title = "Tela de $username"
             reflowScreens()
         } else {
-            val tile = createScreenTile(tileId, stream, username, isLocal)
+            val tile = createScreenTile(tileId, stream, username, isLocal, ownerId)
             reflowScreens { Elements.screensMain.appendChild(tile) }
             Motion.enter(tile)
         }
@@ -267,12 +268,13 @@ object InterfaceMutations {
         stream: MediaStream,
         username: String,
         isLocal: Boolean,
+        ownerId: String,
     ): HTMLElement {
         val tile = document.createElement("div") as HTMLElement
         tile.id = "screen-tile-$tileId"
         tile.className = "screen-tile"
         tile.setAttribute("data-tile-id", tileId)
-        tile.setAttribute("data-owner-id", if (isLocal) "self" else tileId)
+        tile.setAttribute("data-owner-id", if (isLocal) "self" else ownerId)
         tile.setAttribute("data-username", username)
         tile.setAttribute("data-local", isLocal.toString())
         tile.setAttribute("aria-label", "Tela de $username")

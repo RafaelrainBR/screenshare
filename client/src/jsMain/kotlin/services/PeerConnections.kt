@@ -208,6 +208,12 @@ class PeerConnections(
                 return@onTrack
             }
 
+            // A sharer's extra screens come on their own streams (clientVersion 5), never guessed by order.
+            if (remoteStream.id in EXTRA_SCREEN_STREAMS) {
+                screenSharing.handleRemoteExtraScreen(socketId, remoteStream)
+                return@onTrack
+            }
+
             // The screen's audio and a page coming back visible re-fire `track` for a video
             // already placed: it keeps its place instead of counting as another one.
             val video = remoteStream.getVideoTracks().first()
