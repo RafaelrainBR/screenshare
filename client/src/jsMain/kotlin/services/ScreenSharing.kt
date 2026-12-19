@@ -15,6 +15,7 @@ import platform.DesktopCaptureSource
 import platform.DesktopCaptureSourceKind
 import platform.DesktopEnvironment
 import platform.nativeSystemAudioSupported
+import screenshare.common.ScreenShareInfo
 import ui.InterfaceMutations
 import kotlin.js.json
 
@@ -229,6 +230,56 @@ class ScreenSharing(
     fun stopRemoteScreen(socketId: String) {
         remoteScreenStreams.remove(socketId)?.getTracks()?.forEach { it.stop() }
         InterfaceMutations.removeScreenTile(socketId)
+        remoteShares.remove(socketId)
+        remoteExtraStreams.keys.filter { it.first == socketId }.forEach(::stopRemoteExtra)
+    }
+
+    /** Each sharer's screens (screen-shares), for the extra tiles' names. */
+    private val remoteShares: MutableMap<String, List<ScreenShareInfo>> = mutableMapOf()
+    private val remoteExtraStreams: MutableMap<Pair<String, String>, MediaStream> = mutableMapOf()
+
+    /** One of a sharer's extra screens (stream "screen-2" or "screen-3"), in its own tile. */
+    fun handleRemoteExtraScreen(
+        socketId: String,
+        stream: MediaStream,
+    ) {
+        val key = socketId to stream.id
+        val previous = remoteExtraStreams[key]
+        if (previous != null && previous !== stream) stopReplacedTracks(previous, stream)
+        remoteExtraStreams[key] = stream
+        showExtra(key, stream)
+    }
+
+    fun setRemoteShares(
+        socketId: String,
+        shares: List<ScreenShareInfo>,
+    ) {
+        if (shares.isEmpty()) remoteShares.remove(socketId) else remoteShares[socketId] = shares
+        remoteExtraStreams.keys.filter { it.first == socketId }.forEach { key ->
+            val stream = remoteExtraStreams[key] ?: return@forEach
+            if (shares.any { it.streamId == key.second }) showExtra(key, stream) else stopRemoteExtra(key)
+        }
+    }
+
+    private fun showExtra(
+        key: Pair<String, String>,
+        stream: MediaStream,
+    ) {
+        val (socketId, streamId) = key
+        // The app's name, never a window title (the sender only sends that).
+        val label = remoteShares[socketId]?.firstOrNull { it.streamId == streamId }?.label ?: "outra tela"
+        InterfaceMutations.addOrUpdateScreenTile(
+            tileId = extraTileId(socketId, streamId),
+            stream = stream,
+            username = "${resolveUsername(socketId)} · $label",
+            isLocal = false,
+            ownerId = socketId,
+        )
+    }
+
+    private fun stopRemoteExtra(key: Pair<String, String>) {
+        remoteExtraStreams.remove(key)?.getTracks()?.forEach { it.stop() }
+        InterfaceMutations.removeScreenTile(extraTileId(key.first, key.second))
     }
 
     fun stopScreenSharing(recreatePeerConnections: () -> Unit) {
@@ -339,3 +390,11 @@ internal fun stopReplacedTracks(
     val kept = next.getTracks().map { it.id }
     previous.getTracks().filter { it.id !in kept }.forEach { it.stop() }
 }
+
+/** The extra screens' stream ids (desktop-native EXTRA_SHARES); the main one is "screen". */
+internal val EXTRA_SCREEN_STREAMS = setOf("screen-2", "screen-3")
+
+internal fun extraTileId(
+    socketId: String,
+    streamId: String,
+) = "$socketId-$streamId"

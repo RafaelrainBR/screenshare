@@ -104,7 +104,7 @@ pub fn view(app: &App) -> El {
     let settings = ("Ajustes da transmissão · F5", Message::ShareMenu(app.share_menu.is_none().then_some(profile::Menu::Main)));
     let share_lit = app.share_menu.is_some();
     let share = if sharing {
-        tool("share", icons::STOP_SCREEN, Tone::Live, "Parar compartilhamento · F4", Message::StopShare, settings, share_lit, popped(app, 0))
+        tool("share", icons::STOP_SCREEN, Tone::Live, if app.shares.len() > 1 { "Parar tudo · F4" } else { "Parar compartilhamento · F4" }, Message::StopShare, settings, share_lit, popped(app, 0))
     } else {
         tool("share", icons::SCREEN, Tone::Plain, "Compartilhar tela · F4", Message::OpenWizard, settings, share_lit, popped(app, 0))
     };
@@ -186,7 +186,7 @@ pub fn popover(app: &App) -> Option<El> {
         (None, None) => return None,
     };
     let panel = match (app.share_menu, app.device_picker) {
-        (Some(page), _) => profile::menu(page, app.profile, app.view.screen_state == "active"),
+        (Some(page), _) => profile::menu(page, app.profile, app.view.screen_state == "active", &app.shares, crate::app::can_add_share(app)),
         (None, Some(picker)) => device_panel(app, picker),
         (None, None) => return None,
     };

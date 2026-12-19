@@ -66,6 +66,14 @@ fun handlePacket(
                 handleScreenShareStopped(session, packet)
             }
 
+            is Packet.ScreenShares -> {
+                if (packet.roomId ==
+                    session.localRoomId
+                ) {
+                    session.screenSharing.setRemoteShares(packet.socketId, packet.shares)
+                }
+            }
+
             is Packet.CameraShareStarted -> {
                 handleCameraShareStarted(session, packet)
             }

@@ -7,6 +7,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import screenshare.common.Packet
+import screenshare.common.ScreenShareInfo
 import java.util.UUID
 
 data class RoomUser(
@@ -19,6 +20,8 @@ data class RoomUser(
     var isCameraSharing: Boolean = false,
     /** What limits this user's share encoder (a ShareProblem), as its client last reported it. */
     var shareProblem: String? = null,
+    /** Every screen this user shares (SendScreenShares), for clientVersion 5+ peers. */
+    var screenShares: List<ScreenShareInfo> = emptyList(),
 ) {
     private val outgoing = Channel<Packet>(capacity = Channel.UNLIMITED)
 

@@ -256,7 +256,7 @@ pub fn errors(app: &App) -> Vec<&str> {
     let reconnecting = view.local_socket_id.is_none() && app.joined;
     // Camera and microphone failures open the permission help instead.
     let audio = if app.mic_attempt { &None } else { &view.audio_error };
-    [&view.error, &view.screen_error, audio, &view.devices_error].into_iter().skip(usize::from(reconnecting)).filter_map(|e| e.as_deref()).map(super::permission::plain).collect()
+    [&view.error, &view.screen_error, &view.extra_error, audio, &view.devices_error].into_iter().skip(usize::from(reconnecting)).filter_map(|e| e.as_deref()).map(super::permission::plain).collect()
 }
 
 pub fn status(app: &App) -> (String, Color) {
@@ -320,20 +320,30 @@ fn video_content(app: &App, key: &TileKey, waiting: String) -> El {
 /// A screen or camera (.screen-tile); click shows it alone or goes back to the grid.
 /// In the rail it is 168×94 with its owner's name, like .screens-rail .tile-name.
 fn video_tile(app: &App, key: &TileKey, small: bool) -> El {
-    let (peer, camera) = key;
+    let (raw, camera) = key;
+    // An extra screen's tile says which one ("Ana · Chrome"); its owner's controls apply.
+    let (owner, extra) = crate::app::tile_owner(raw);
+    let peer = &owner.to_owned();
     let local = app.view.local_socket_id.as_deref();
-    let own = local == Some(peer.as_str());
+    let own = local == Some(owner);
     let name = app.view.participants.iter().find(|p| &p.socket_id == peer).map_or("…", |p| p.username.as_str());
+    let what = extra.and_then(|share| crate::app::share_label(app, owner, share));
     let waiting = format!("Conectando à {} de {name}…", if *camera { "câmera" } else { "tela" });
-    let mut tile = el().key(format!("tile-{peer}-{camera}-{small}")).padding(1.0).radius(theme::RADIUS).fill(theme::VIDEO()).clip_rounded(theme::RADIUS).child(video_content(app, key, waiting));
+    let shown_name = match (own, what) {
+        (true, Some(what)) => format!("Você · {what}"),
+        (false, Some(what)) => format!("{name} · {what}"),
+        (true, None) => "Você".to_owned(),
+        (false, None) => name.to_owned(),
+    };
+    let mut tile = el().key(format!("tile-{raw}-{camera}-{small}")).padding(1.0).radius(theme::RADIUS).fill(theme::VIDEO()).clip_rounded(theme::RADIUS).child(video_content(app, key, waiting));
     // Fullscreen is for watching: the name and the controls leave with the cursor, like the web's .awake.
     let shown = small || app.fullscreen.as_ref() != Some(key) || awake(app);
     if small {
-        let chip = el().px(6.0).py(1.0).radius(6.0).fill(theme::BG().alpha(0.85)).child(label(name, 11.0, theme::TEXT()).nowrap());
+        let chip = el().px(6.0).py(1.0).max_w(156.0).radius(6.0).fill(theme::BG().alpha(0.85)).child(label(if extra.is_some() { shown_name.as_str() } else { name }, 11.0, theme::TEXT()).nowrap().truncate());
         tile = tile.child(chip.pin(Some(6.0), None, None, Some(6.0)));
     } else if shown {
         // Whose screen or camera: bottom left, centred on the 34 px controls on the right; ours says Você.
-        let chip = el().px(9.0).py(4.0).max_w(240.0).radius(8.0).fill(theme::BG().alpha(0.92)).border(1.0, theme::LINE_2()).child(label(if own { "Você" } else { name }, 12.0, theme::TEXT()).nowrap().truncate());
+        let chip = el().px(9.0).py(4.0).max_w(240.0).radius(8.0).fill(theme::BG().alpha(0.92)).border(1.0, theme::LINE_2()).child(label(shown_name.as_str(), 12.0, theme::TEXT()).nowrap().truncate());
         tile = tile.child(chip.pin(Some(12.0), None, None, Some(16.0)));
     }
     // "Por que está travando?" (app::Quality): the label, or only the triangle in the rail; a click explains.
@@ -524,7 +534,8 @@ pub fn floating(app: &App, key: &TileKey) -> El {
     });
     // Over a game the window keeps only the video until the cursor comes by (app::awake).
     if awake(app) {
-        let name = app.view.participants.iter().find(|p| p.socket_id == key.0).map_or("…", |p| p.username.as_str());
+        let owner = crate::app::tile_owner(&key.0).0;
+        let name = app.view.participants.iter().find(|p| p.socket_id == owner).map_or("…", |p| p.username.as_str());
         let chip = el().px(6.0).py(1.0).max_w(160.0).radius(6.0).fill(theme::BG().alpha(0.85)).child(label(name, 11.0, theme::TEXT()).nowrap().truncate());
         let back = glass_button(icons::EXIT_FULLSCREEN, 15.0, 30.0, "Voltar para a sala", Message::Float(None));
         stage = stage.child(chip.pin(Some(8.0), None, None, Some(8.0))).child(back.pin(None, Some(8.0), Some(8.0), None));

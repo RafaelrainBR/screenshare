@@ -37,6 +37,9 @@ pub struct VideoFrames {
     pub latest: HashMap<(String, String), Arc<VideoFrameSnapshot>>,
     /// When each track last published a frame.
     seen: HashMap<(String, String), Instant>,
+    /// The stream each (peer, track) arrived on: a sender's extra screens are told apart by it
+    /// (session::ScreenShareInfo::stream_id).
+    pub streams: HashMap<(String, String), String>,
 }
 
 impl VideoFrames {
@@ -45,6 +48,10 @@ impl VideoFrames {
     /// ends, so with one kind shared any track is that kind. With both, PeerConnections.onTrack's
     /// rule applies to the tracks sending lately: screen first, camera after it.
     pub fn kind(&self, peer: &str, track: &str, screen: bool, camera: bool) -> Option<bool> {
+        // An extra screen is neither: it has its own tile (extra).
+        if self.extra(peer, track).is_some() {
+            return None;
+        }
         match (screen, camera) {
             (false, false) => None,
             (true, false) => Some(false),
@@ -52,11 +59,18 @@ impl VideoFrames {
             (true, true) => {
                 // shortcut: a screen idle for 10 s while the camera sends shows the camera as the screen.
                 let live = self.order.get(peer)?.iter().find(|id| {
-                    self.seen.get(&(peer.to_owned(), (*id).clone())).is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                    self.extra(peer, id).is_none() && self.seen.get(&(peer.to_owned(), (*id).clone())).is_some_and(|at| at.elapsed() < Duration::from_secs(10))
                 });
                 Some(live.is_some_and(|first| first != track))
             }
         }
+    }
+}
+
+impl VideoFrames {
+    /// The extra screen (crate::EXTRA_SHARES) `track` belongs to, by the stream it came on.
+    pub fn extra(&self, peer: &str, track: &str) -> Option<&str> {
+        self.streams.get(&(peer.to_owned(), track.to_owned())).map(String::as_str).filter(|stream| crate::EXTRA_SHARES.contains(stream))
     }
 }
 
@@ -105,6 +119,7 @@ impl Renderer {
         surface.order.remove(peer);
         surface.latest.retain(|(id, _), _| id != peer);
         surface.seen.retain(|(id, _), _| id != peer);
+        surface.streams.retain(|(id, _), _| id != peer);
     }
 
     /// (frames decoded, frames published to the surface)
@@ -128,8 +143,16 @@ impl Drop for Renderer {
 
 impl RenderSink {
     pub fn add_track(&self, peer: String, track: MediaStreamTrack, runtime: tokio::runtime::Handle) {
+        self.add_stream_track(peer, track, None, runtime);
+    }
+
+    /// add_track, keeping the stream the track came on.
+    pub fn add_stream_track(&self, peer: String, track: MediaStreamTrack, stream: Option<String>, runtime: tokio::runtime::Handle) {
         if self.closed.load(Ordering::Acquire) {
             return;
+        }
+        if let Some(stream) = stream.filter(|stream| !stream.is_empty()) {
+            self.surface.lock().unwrap().streams.insert((peer.clone(), track.id()), stream);
         }
         let MediaStreamTrack::Video(track) = track else {
             return;
@@ -195,6 +218,7 @@ impl RenderSink {
             }
             surface.latest.remove(&key);
             surface.seen.remove(&key);
+            surface.streams.remove(&key);
         });
     }
 }

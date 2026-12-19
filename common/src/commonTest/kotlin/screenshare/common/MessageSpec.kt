@@ -27,6 +27,9 @@ class MessageSpec : FunSpec({
         QUALITIES_JSON to QUALITIES,
         QUALITY_JSON to QUALITY,
         QUALITY_CLEARED_JSON to QUALITY_CLEARED,
+        SEND_SHARES_JSON to SEND_SHARES,
+        SHARES_JSON to SHARES,
+        VERSIONS_JSON to VERSIONS,
         """{"type":"send-message","rid":"room","msg":"Hello","clientMessageId":"receipt"}""" to
             SendChatMessage("room", "Hello", "receipt"),
         (
@@ -65,6 +68,10 @@ class MessageSpec : FunSpec({
         QUALITIES to QUALITIES_JSON,
         QUALITY to QUALITY_JSON,
         QUALITY_CLEARED to QUALITY_CLEARED_JSON,
+        // audio=false is a default, left out.
+        SEND_SHARES to SEND_SHARES_JSON,
+        SHARES to SHARES_JSON,
+        VERSIONS to VERSIONS_JSON,
         SendChatMessage("room", "Hello", "receipt") to
             """{"type":"send-message","rid":"room","msg":"Hello","clientMessageId":"receipt"}""",
         ChatMessageReceived("room", ChatMessage("same", "Hello", 123, "socket", "receipt")) to
@@ -149,5 +156,23 @@ class MessageSpec : FunSpec({
         val QUALITY = Packet.ShareQuality("room", "b", ShareProblem.CPU)
         const val QUALITY_CLEARED_JSON = """{"type":"share-quality","rid":"room","sid":"b"}"""
         val QUALITY_CLEARED = Packet.ShareQuality("room", "b")
+
+        // The same JSON is in desktop-native/src/session.rs.
+        private const val SHARE_LIST_JSON =
+            """{"streamId":"screen","label":"Tela 1","kind":"screen","audio":true},""" +
+                """{"streamId":"screen-2","label":"Chrome","kind":"window"}"""
+        const val SEND_SHARES_JSON =
+            """{"type":"send-screen-shares","rid":"room","shares":[""" + SHARE_LIST_JSON + "]}"
+        private val SHARE_LIST =
+            listOf(
+                ScreenShareInfo("screen", "Tela 1", "screen", audio = true),
+                ScreenShareInfo("screen-2", "Chrome", "window"),
+            )
+        val SEND_SHARES = Packet.SendScreenShares("room", SHARE_LIST)
+        const val SHARES_JSON =
+            """{"type":"screen-shares","rid":"room","sid":"b","shares":[""" + SHARE_LIST_JSON + "]}"
+        val SHARES = Packet.ScreenShares("room", "b", SHARE_LIST)
+        const val VERSIONS_JSON = """{"type":"client-versions","rid":"room","versions":{"a":5,"b":4}}"""
+        val VERSIONS = Packet.ClientVersions("room", mapOf("a" to 5, "b" to 4))
     }
 }

@@ -29,6 +29,10 @@ pub struct Wizard {
     pub list: Option<List>,
     /// The tab picked by hand; otherwise the selection's kind decides.
     pub tab: Option<SourceKind>,
+    /// "Adicionar tela ou janela": one more share next to the running ones.
+    pub adding: bool,
+    /// What is shared already: shown, but it cannot be picked again.
+    pub busy: Vec<Source>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +43,7 @@ pub enum List {
 
 impl Wizard {
     pub fn open() -> Self {
-        Self { sources: None, thumbs: HashMap::new(), thumbs_at: HashMap::new(), selected: None, audio: false, loading: true, list: None, tab: None }
+        Self { sources: None, thumbs: HashMap::new(), thumbs_at: HashMap::new(), selected: None, audio: false, loading: true, list: None, tab: None, adding: false, busy: Vec::new() }
     }
 
     pub fn set_thumbnail(&mut self, id: String, pixels: Option<rune::Pixels>) {
@@ -101,14 +105,18 @@ impl Wizard {
     pub fn set_sources(&mut self, mut sources: Vec<Source>) -> Vec<Source> {
         self.loading = false;
         sources.sort_by_cached_key(|s| (s.kind != SourceKind::Screen, if s.kind == SourceKind::Screen { String::new() } else { s.title.to_lowercase() }));
-        self.selected = self.selected.take().and_then(|picked| sources.iter().find(|s| same(s, &picked)).cloned());
+        self.selected = self.selected.take().and_then(|picked| sources.iter().find(|s| same(s, &picked)).cloned()).filter(|picked| !self.is_busy(picked));
         let missing = sources.iter().filter(|s| !self.thumbs.contains_key(&s.id)).cloned().collect();
         self.sources = Some(sources);
         missing
     }
 
+    pub fn is_busy(&self, source: &Source) -> bool {
+        self.busy.iter().any(|busy| same(busy, source))
+    }
+
     pub fn options(&self, profile: ShareProfile) -> Option<ScreenOptions> {
-        let source = self.selected.as_ref()?;
+        let source = self.selected.as_ref().filter(|source| !self.is_busy(source))?;
         let (left, top, right, bottom) = source.rect;
         let height = (bottom - top).max(1) as u32;
         let window = source.kind == SourceKind::Window;
@@ -131,7 +139,7 @@ impl Wizard {
     }
 
     pub fn select(&mut self, id: &str) {
-        self.selected = self.sources.iter().flatten().find(|s| s.id == id).cloned();
+        self.selected = self.sources.iter().flatten().find(|s| s.id == id && !self.is_busy(s)).cloned();
     }
 
     /// Arrow keys: move the selection through the tiles.
@@ -140,13 +148,17 @@ impl Wizard {
         if sources.is_empty() {
             return;
         }
-        let current = sources.iter().position(|s| self.selected.as_ref().is_some_and(|picked| same(s, picked)));
+        let free: Vec<&Source> = sources.iter().filter(|s| !self.is_busy(s)).collect();
+        if free.is_empty() {
+            return;
+        }
+        let current = free.iter().position(|s| self.selected.as_ref().is_some_and(|picked| same(s, picked)));
         let next = match current {
-            Some(i) => (i as isize + delta).rem_euclid(sources.len() as isize) as usize,
+            Some(i) => (i as isize + delta).rem_euclid(free.len() as isize) as usize,
             None => 0,
         };
-        self.selected = Some(sources[next].clone());
-        self.tab = Some(sources[next].kind);
+        self.selected = Some(free[next].clone());
+        self.tab = Some(free[next].kind);
     }
 
     /// The open tab: the one picked, else the selection's, else windows when there are any.
@@ -158,6 +170,8 @@ impl Wizard {
     /// Texts of setShareAudio in InterfaceHandlers.kt.
     fn audio_texts(&self) -> (&'static str, String) {
         match &self.selected {
+            // The rule in shares::effective_audio, said before the pick.
+            Some(_) if self.adding => ("Áudio", "Se uma tela já envia o som do computador, só ela envia. Duas janelas do mesmo app enviam o som uma vez.".into()),
             None => ("Áudio", "Escolha uma tela ou janela.".into()),
             Some(s) if s.kind == SourceKind::Screen => {
                 ("Áudio do computador", "Sem o som do Discord, de outras chamadas (Teams, Zoom, WhatsApp…) e do próprio Screenshare.".into())
@@ -186,6 +200,20 @@ impl Wizard {
             None => el().w_full().h_full().center().child(label("Carregando prévia…", 12.0, theme::FAINT())),
         };
         let picked = self.selected.as_ref().is_some_and(|s| same(s, source));
+        if self.is_busy(source) {
+            let badge = el().px(8.0).py(3.0).radius(6.0).fill(theme::BG().alpha(0.9)).child(label("Já compartilhando", 11.0, theme::TEXT()));
+            let tile = col()
+                .key(format!("source-{}", source.id))
+                .w(TILE)
+                .padding(8.0)
+                .gap(8.0)
+                .radius(12.0)
+                .fill(theme::SURFACE_2())
+                .border(1.0, theme::LINE())
+                .child(el().w_full().h(TILE * 0.56).radius(8.0).fill(theme::VIDEO()).clip_rounded(8.0).child(preview).child(badge.pin(Some(8.0), Some(8.0), None, None)))
+                .child(label(source.title.as_str(), 13.0, theme::TEXT()).nowrap().truncate());
+            return theme::button(tile, None).help("Isto já está sendo compartilhado.");
+        }
         let mut tile = col()
             .key(format!("source-{}", source.id))
             .w(TILE)
@@ -303,7 +331,8 @@ impl Wizard {
             .child(theme::switch(self.audio));
         settings = settings.child(theme::button(audio, Some(Message::ToggleShareAudio)));
 
-        let go = self.selected.as_ref().map_or("Compartilhar".to_owned(), |s| format!("Compartilhar {}", s.title));
+        let verb = if self.adding { "Adicionar" } else { "Compartilhar" };
+        let go = self.selected.as_ref().map_or(verb.to_owned(), |s| format!("{verb} {}", s.title));
         let actions = row()
             .w_full()
             .gap(10.0)
@@ -367,6 +396,18 @@ mod tests {
         assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::Application);
         w.audio = false;
         assert_eq!(w.options(SharePreset::Video.profile()).unwrap().audio_mode, ScreenAudioMode::None);
+    }
+
+    #[test]
+    fn adding_skips_what_is_shared_already() {
+        let mut w = wizard();
+        w.adding = true;
+        w.busy = vec![source("window", SourceKind::Window, (0, 0, 1, 1))];
+        w.select("window");
+        assert!(w.selected.is_none() && w.options(SharePreset::Video.profile()).is_none());
+        w.step(1);
+        w.step(1);
+        assert_eq!(w.selected.as_ref().map(|s| s.id.as_str()), Some("screen"), "the arrows pass over it");
     }
 
     #[test]

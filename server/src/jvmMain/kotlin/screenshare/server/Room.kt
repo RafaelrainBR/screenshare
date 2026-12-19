@@ -8,6 +8,7 @@ import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import screenshare.common.ChatMessage
 import screenshare.common.IceServer
+import screenshare.common.MULTI_SCREEN_VERSION
 import screenshare.common.Packet
 import screenshare.common.Packet.CameraShareStarted
 import screenshare.common.Packet.CameraShareStopped
@@ -27,6 +28,7 @@ import screenshare.common.Packet.UserConnected
 import screenshare.common.Packet.UserDisconnected
 import screenshare.common.Packet.UserList
 import screenshare.common.PacketSide.CLIENT
+import screenshare.common.ScreenShareInfo
 import screenshare.common.ShareProblem
 import screenshare.common.SocketUser
 import java.util.concurrent.ConcurrentHashMap
@@ -66,6 +68,12 @@ class Room(
                     }
                 }
             user.sendPacket(Packet.ShareQualities(id, qualities.toMap()))
+        }
+        if (user.clientVersion >= MULTI_SCREEN_VERSION) {
+            user.sendPacket(clientVersionsPacket())
+            allUsers.filter { it.id != user.id && it.screenShares.isNotEmpty() }.forEach { other ->
+                user.sendPacket(Packet.ScreenShares(id, other.id, other.screenShares))
+            }
         }
         sendMessageHistory(user)
         notifyUserJoin(user)
@@ -143,7 +151,13 @@ class Room(
             is Packet.StopScreenShare -> {
                 user.isScreenSharing = false
                 setShareProblem(user, null)
+                setScreenShares(user, emptyList())
                 broadcast(ScreenShareStopped(roomId = id, senderId = user.id))
+            }
+
+            is Packet.SendScreenShares -> {
+                val shares = validScreenShares(packet.shares) ?: return
+                setScreenShares(user, shares)
             }
 
             is Packet.SendShareQuality -> {
@@ -178,6 +192,8 @@ class Room(
     private fun getUserById(id: String): RoomUser? = users[id]
 
     private suspend fun notifyUserJoin(user: RoomUser) {
+        // Before user-connected: a sharer decides from the newcomer's version which screens to send it.
+        broadcastClientVersions(except = user.id)
         broadcast(UserConnected(roomId = id, socketId = user.id, username = user.username))
         broadcast(createUserListPacket())
         logger.info("Room [$id] user joined: ${user.username}")
@@ -186,7 +202,31 @@ class Room(
     private suspend fun notifyUserLeave(user: RoomUser) {
         broadcast(UserDisconnected(roomId = id, socketId = user.id, username = user.username))
         broadcast(createUserListPacket())
+        broadcastClientVersions()
         logger.info("Room [$id] user left: ${user.username}")
+    }
+
+    private fun clientVersionsPacket() = Packet.ClientVersions(id, allUsers.associate { it.id to it.clientVersion })
+
+    /** Older clients decode packets strictly, so only clientVersion 5+ hears of versions and shares. */
+    private suspend fun broadcastClientVersions(except: String? = null) {
+        val packet = clientVersionsPacket()
+        users.values.filter { it.id != except && it.clientVersion >= MULTI_SCREEN_VERSION }.forEach {
+            it.sendPacket(
+                packet,
+            )
+        }
+    }
+
+    private suspend fun setScreenShares(
+        user: RoomUser,
+        shares: List<ScreenShareInfo>,
+    ) {
+        if (user.screenShares == shares) return
+        user.screenShares = shares
+        users.values
+            .filter { it.id != user.id && it.clientVersion >= MULTI_SCREEN_VERSION }
+            .forEach { it.sendPacket(Packet.ScreenShares(id, user.id, shares)) }
     }
 
     /** Older clients decode packets strictly, so only clientVersion 4+ hears of it. */
@@ -248,6 +288,20 @@ class Room(
                     }.getOrDefault(emptyList())
             } ?: emptyList()
     }
+}
+
+/** The list as sent, or null when it breaks a limit (the whole packet is then ignored). */
+internal fun validScreenShares(shares: List<ScreenShareInfo>): List<ScreenShareInfo>? {
+    val valid =
+        shares.size <= ScreenShareInfo.MAX &&
+            shares.map { it.streamId }.toSet().size == shares.size &&
+            shares.all {
+                it.streamId.isNotEmpty() &&
+                    it.streamId.length <= ScreenShareInfo.MAX_STREAM_ID &&
+                    it.label.length <= ScreenShareInfo.MAX_LABEL &&
+                    it.kind in ScreenShareInfo.KINDS
+            }
+    return shares.takeIf { valid }
 }
 
 fun Room.createUserListPacket(): UserList {

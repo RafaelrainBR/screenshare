@@ -14,13 +14,13 @@ use std::{
 
 use desktop_native::{
     LOCAL_CAMERA, LOCAL_SCREEN, VideoSurface, quality,
-    session::{AudioControl, ScreenOptions, SessionView, UiConnection, run_controlled_with_ui},
+    session::{AudioControl, ExtraControl, ScreenOptions, ScreenShareInfo, SessionView, UiConnection, run_controlled_with_ui},
     share::{SharePreset, ShareProfile},
 };
 use rune::{Key, KeyEvent, TextEdit};
 
 use crate::ui::{self, room, wizard::Wizard};
-use crate::{sounds, startup, telemetry, tray, updater};
+use crate::{shares::{self, LiveShare}, sounds, startup, telemetry, tray, updater};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -95,7 +95,14 @@ pub enum Message {
     Volume(String, bool, u8),
     ToggleHideVideo(TileKey),
     StartShare,
+    /// "Parar tudo": the main share and every extra.
     StopShare,
+    /// "Adicionar tela ou janela": the wizard again, for one more share next to the running one.
+    AddShare,
+    /// Stops one extra share, by id.
+    StopExtra(String),
+    /// The 🔊 of one share in the dock menu (shares::effective_audio decides what goes out).
+    ToggleShareSound(String),
     Tick,
     /// Click on a video: show it alone, or back to the grid.
     Focus(TileKey),
@@ -210,6 +217,7 @@ pub struct Running {
     devices: Sender<u64>,
     audio: Sender<(u64, AudioControl)>,
     share_profile: Sender<(u64, ShareProfile, u32)>,
+    extras: Sender<(u64, ExtraControl)>,
     view: Arc<Mutex<SessionView>>,
     surface: VideoSurface,
 }
@@ -229,8 +237,30 @@ impl Drop for Running {
     }
 }
 
-/// (peer, camera): one remote screen or camera.
+/// (peer, camera): one remote screen or camera. An extra screen's peer is
+/// "<peer>EXTRA_SEP<share id>" (extra_key), so the rest of the room code keeps one key type.
 pub type TileKey = (String, bool);
+
+/// Never in a socket id (a UUID).
+pub const EXTRA_SEP: char = '\u{1f}';
+
+pub fn extra_key(peer: &str, share: &str) -> TileKey {
+    (format!("{peer}{EXTRA_SEP}{share}"), false)
+}
+
+/// A tile's owner, and its extra screen's id when it is one.
+pub fn tile_owner(peer: &str) -> (&str, Option<&str>) {
+    peer.split_once(EXTRA_SEP).map_or((peer, None), |(owner, share)| (owner, Some(share)))
+}
+
+/// What the room calls a share: ours from the dock's list, a peer's from its screen-shares.
+pub fn share_label<'a>(app: &'a App, owner: &str, share: &str) -> Option<&'a str> {
+    if Some(owner) == app.view.local_socket_id.as_deref() {
+        app.shares.iter().find(|s| s.id == share).map(|s| s.label.as_str())
+    } else {
+        app.view.remote_shares.get(owner)?.iter().find(|s| s.stream_id == share).map(|s| s.label.as_str())
+    }
+}
 
 /// The newest frame of one video, handed to its surface (ui::video).
 #[derive(Default)]
@@ -352,6 +382,12 @@ pub struct App {
     share_height: u32,
     /// A new source picked while sharing: started once the old share ends.
     pending_share: Option<ScreenOptions>,
+    /// What we share now, the main one ("screen") first; up to shares::MAX.
+    pub shares: Vec<LiveShare>,
+    /// The audio each share was last told to send, in that session generation.
+    sound_sent: (u64, HashMap<String, (bool, bool)>),
+    /// The last send-screen-shares, in that generation.
+    announced: Option<(u64, Vec<ScreenShareInfo>)>,
     /// The share last started, so it can start again after a reconnection.
     share_options: Option<ScreenOptions>,
     /// Share, camera and microphone as they were in `media_generation`, turned back on in the next one.
@@ -521,6 +557,7 @@ pub fn sample_room_with(app: &mut App, adjust: impl FnOnce(&mut SessionView)) {
     let (devices, _) = channel();
     let (audio, _) = channel();
     let (share_profile, _) = channel();
+    let (extras, _) = channel();
     let shared = Arc::new(Mutex::new(view.clone()));
     // A session thread that only waits to be stopped, so the dock reads "connected".
     let stop: Arc<AtomicBool> = Arc::default();
@@ -530,7 +567,7 @@ pub fn sample_room_with(app: &mut App, adjust: impl FnOnce(&mut SessionView)) {
             std::thread::sleep(Duration::from_millis(10));
         }
     });
-    app.running = Some(Running { stop, thread: Some(thread), chat, screen, camera, devices, audio, share_profile, view: shared, surface: VideoSurface::default() });
+    app.running = Some(Running { stop, thread: Some(thread), chat, screen, camera, devices, audio, share_profile, extras, view: shared, surface: VideoSurface::default() });
     app.view = view;
     app.joined = true;
     // Carla has been talking a while: her ring is fully on in a one-frame snapshot.
@@ -653,6 +690,7 @@ pub fn tray_state(app: &App) -> tray::State {
         camera: camera_on(view),
         output_muted: !view.output_enabled,
         sharing: sharing(view),
+        shares: app.shares.len(),
         participants: view.participants.len(),
         remote_sharing: view.screen_sharers.iter().chain(&view.camera_sharers).any(|id| Some(id.as_str()) != local),
         // Checked again on click against a fresh listing (Message::ShareAgain).
@@ -903,6 +941,29 @@ pub fn update(app: &mut App, message: Message) -> Task {
             // Focusing an id nobody has unfocuses the chat behind the modal, so A, P and Enter reach the wizard.
             return Task::batch([ui::wizard::load_sources(), Task::focus("share-wizard")]);
         }
+        Message::AddShare => {
+            if can_add_share(app).is_err() {
+                return Task::none();
+            }
+            app.share_menu = None;
+            let mut wizard = Wizard::open();
+            wizard.adding = true;
+            wizard.busy = app.shares.iter().map(|share| share.source.clone()).collect();
+            app.wizard = Some(wizard);
+            app.modal_at = Some(Instant::now());
+            return Task::batch([ui::wizard::load_sources(), Task::focus("share-wizard")]);
+        }
+        Message::StopExtra(id) => {
+            app.shares.retain(|share| share.id != id);
+            if let Some(running) = &app.running {
+                let _ = running.extras.send((app.view.generation, ExtraControl::Stop(id)));
+            }
+        }
+        Message::ToggleShareSound(id) => {
+            if let Some(share) = app.shares.iter_mut().find(|share| share.id == id) {
+                share.wants = !share.wants;
+            }
+        }
         Message::CloseWizard => {
             app.wizard = None;
             return Task::focus(room::CHAT_INPUT);
@@ -1049,10 +1110,27 @@ pub fn update(app: &mut App, message: Message) -> Task {
                 app.hidden_videos.remove(&key);
             }
         }
+        Message::StartShare if app.wizard.as_ref().is_some_and(|wizard| wizard.adding) => {
+            let wizard = app.wizard.take().unwrap();
+            let (Some(running), Some(options), Some(source), Some(id)) = (&app.running, wizard.options(app.profile), wizard.selected.clone(), shares::next_id(&app.shares)) else {
+                return Task::focus(room::CHAT_INPUT);
+            };
+            let label = shares::label(&source, &desktop_native::sources::exe_names(), &app.shares);
+            app.shares.push(LiveShare { id: id.into(), source, has_audio: wizard.audio, wants: true, label, started: Instant::now(), seen: false });
+            let _ = running.extras.send((app.view.generation, ExtraControl::Start(id.into(), options)));
+            feature_used(app, "extra_share");
+            return Task::focus(room::CHAT_INPUT);
+        }
         Message::StartShare => {
             if let (Some(running), Some(options)) = (&app.running, app.wizard.as_ref().and_then(|w| w.options(app.profile))) {
                 app.share_height = options.height;
                 app.last_share = app.wizard.as_ref().and_then(|wizard| Some((wizard.selected.clone()?, wizard.audio)));
+                if let Some((source, audio)) = app.last_share.clone() {
+                    // The main share is first; a swap keeps the extras.
+                    app.shares.retain(|share| share.id != "screen");
+                    let label = shares::label(&source, &desktop_native::sources::exe_names(), &app.shares);
+                    app.shares.insert(0, LiveShare { id: "screen".into(), source, has_audio: audio, wants: true, label, started: Instant::now(), seen: false });
+                }
                 if sharing(&app.view) {
                     // "Trocar tela ou janela": the engine takes one share at a time, so stop first
                     // and start the new source once it has ended (tick).
@@ -1124,9 +1202,11 @@ pub fn update(app: &mut App, message: Message) -> Task {
             if let Some(running) = &app.running {
                 let _ = running.screen.send((app.view.generation, None));
             }
+            stop_extras(app);
         }
         Message::Tick => {
             let task = tick(app);
+            sync_shares(app);
             usage_metrics(app);
             return task;
         }
@@ -1226,6 +1306,79 @@ pub fn camera_on(view: &SessionView) -> bool {
 }
 
 /// The local share is on or starting.
+/// "Adicionar tela ou janela", or why not.
+pub fn can_add_share(app: &App) -> Result<(), &'static str> {
+    if !app.view.multi_screen {
+        Err("Este servidor ainda não aceita várias telas por pessoa.")
+    } else if shares::next_id(&app.shares).is_none() {
+        Err("Limite de 3 telas ou janelas ao mesmo tempo.")
+    } else if app.view.screen_state != "active" {
+        Err("Espere a primeira tela começar.")
+    } else {
+        Ok(())
+    }
+}
+
+/// Stops every extra share; the main one goes through `screen`.
+fn stop_extras(app: &mut App) {
+    let extras: Vec<String> = app.shares.iter().filter(|share| share.id != "screen").map(|share| share.id.clone()).collect();
+    app.shares.clear();
+    if let Some(running) = &app.running {
+        for id in extras {
+            let _ = running.extras.send((app.view.generation, ExtraControl::Stop(id)));
+        }
+    }
+}
+
+/// Every tick: the dock's list follows the engine, each share's sound follows the rule
+/// (shares::effective_audio), and the room hears of the list (send-screen-shares).
+fn sync_shares(app: &mut App) {
+    let view = &app.view;
+    let grace = Duration::from_secs(3);
+    let pending = app.pending_share.is_some();
+    let present = |share: &LiveShare| if share.id == "screen" { sharing(view) || pending } else { view.extra_states.contains_key(&share.id) };
+    for share in &mut app.shares {
+        share.seen |= present(share);
+    }
+    // Gone from the engine (ended, refused, or a reconnection), after a moment to get there.
+    app.shares.retain(|share| present(share) || (!share.seen && share.started.elapsed() < grace));
+    // shortcut: the main share ending ends the extras too; promoting an extra to main would keep
+    // them for old clients, which see only "screen". After a reconnection only the main returns.
+    if !app.shares.iter().any(|share| share.id == "screen") && !app.shares.is_empty() {
+        stop_extras(app);
+    }
+    let view = &app.view;
+    let active = |share: &LiveShare| if share.id == "screen" { view.screen_state == "active" } else { view.extra_states.get(&share.id).is_some_and(|state| state == "active") };
+    let Some(running) = &app.running else { return };
+    if app.sound_sent.0 != view.generation {
+        app.sound_sent = (view.generation, HashMap::new());
+    }
+    let effective = shares::effective_audio(&app.shares);
+    // The main held only because another share covers it keeps its sound for old clients,
+    // which get the main screen alone.
+    let wanted: Vec<((bool, bool), &LiveShare)> = app.shares.iter().zip(effective).map(|(share, send)| ((send, !send && share.wants && share.id == "screen"), share)).collect();
+    let mut changes: Vec<(String, (bool, bool))> = wanted.into_iter().filter(|(audio, share)| share.has_audio && active(share) && app.sound_sent.1.get(&share.id) != Some(audio)).map(|(audio, share)| (share.id.clone(), audio)).collect();
+    // Holds before sends: a short gap, never the same sound twice.
+    changes.sort_by_key(|(_, (send, _))| *send);
+    for (id, (send, multi_only)) in changes {
+        let _ = running.extras.send((view.generation, ExtraControl::Audio(id.clone(), send, multi_only)));
+        app.sound_sent.1.insert(id, (send, multi_only));
+    }
+    let ids: HashSet<String> = app.shares.iter().map(|share| share.id.clone()).collect();
+    app.sound_sent.1.retain(|id, _| ids.contains(id));
+    let live: Vec<LiveShare> = app.shares.iter().filter(|share| active(share)).cloned().collect();
+    if !view.multi_screen || live.is_empty() {
+        // The server forgets the list when the main share stops.
+        app.announced = None;
+        return;
+    }
+    let infos = shares::infos(&live);
+    if app.announced.as_ref() != Some(&(view.generation, infos.clone())) {
+        let _ = running.extras.send((view.generation, ExtraControl::Announce(infos.clone())));
+        app.announced = Some((view.generation, infos));
+    }
+}
+
 pub fn sharing(view: &SessionView) -> bool {
     matches!(view.screen_state.as_str(), "active" | "pending" | "picking")
 }
@@ -1476,6 +1629,12 @@ pub fn take_frames(app: &mut App) -> bool {
                 if let Some(camera) = local {
                     return Some(((view.local_socket_id.clone()?, camera), snapshot));
                 }
+                if let Some(share) = peer.strip_prefix("local:").filter(|share| desktop_native::EXTRA_SHARES.contains(share)) {
+                    return Some((extra_key(view.local_socket_id.as_deref()?, share), snapshot));
+                }
+                if let Some(share) = surface.extra(&peer, &track) {
+                    return Some((extra_key(&peer, share), snapshot));
+                }
                 let camera = surface.kind(&peer, &track, view.screen_sharers.contains(&peer), view.camera_sharers.contains(&peer))?;
                 Some(((peer, camera), snapshot))
             })
@@ -1702,12 +1861,17 @@ fn feature_used(app: &mut App, feature: &'static str) {
 fn videos(view: &SessionView) -> Vec<TileKey> {
     let local = view.local_socket_id.as_deref();
     let own = local.into_iter().flat_map(|id| [(id.to_owned(), false), (id.to_owned(), true)]);
-    view.screen_sharers
-        .iter()
-        .map(|peer| (peer.clone(), false))
+    let own_extras = local.into_iter().flat_map(|id| view.extra_states.keys().map(move |share| extra_key(id, share)));
+    // A sharer's extra screens come right after its main one.
+    let screens = view.screen_sharers.iter().flat_map(|peer| {
+        let extras = view.remote_shares.get(peer).into_iter().flatten().filter(|s| s.stream_id != "screen").map(move |s| extra_key(peer, &s.stream_id));
+        std::iter::once((peer.clone(), false)).chain(extras)
+    });
+    screens
         .chain(view.camera_sharers.iter().map(|peer| (peer.clone(), true)))
-        .filter(|(peer, _)| Some(peer.as_str()) != local)
+        .filter(|(peer, _)| Some(tile_owner(peer).0) != local)
         .chain(own)
+        .chain(own_extras)
         .filter(|key| is_shared(view, key))
         .collect()
 }
@@ -1741,6 +1905,13 @@ pub fn awake(app: &App) -> bool {
 
 /// A screen or camera that is still on: ours by the engine state, the others by the room's sharers.
 pub fn is_shared(view: &SessionView, (peer, camera): &TileKey) -> bool {
+    if let (owner, Some(share)) = tile_owner(peer) {
+        return if Some(owner) == view.local_socket_id.as_deref() {
+            view.extra_states.get(share).is_some_and(|state| state == "active")
+        } else {
+            view.screen_sharers.contains(owner) && view.remote_shares.get(owner).is_some_and(|shares| shares.iter().any(|s| s.stream_id == share))
+        };
+    }
     if Some(peer.as_str()) == view.local_socket_id.as_deref() {
         (if *camera { &view.camera_state } else { &view.screen_state }) == "active"
     } else if *camera {
@@ -1767,6 +1938,7 @@ fn start(room: String, name: String) -> Running {
     let (devices, devices_rx) = channel();
     let (audio, audio_rx) = channel();
     let (share_profile, share_profile_rx) = channel();
+    let (extras, extras_rx) = channel();
     let ui = UiConnection {
         chat: chat_rx,
         screen: screen_rx,
@@ -1774,6 +1946,7 @@ fn start(room: String, name: String) -> Running {
         devices: devices_rx,
         audio: audio_rx,
         share_profile: share_profile_rx,
+        extras: Some(extras_rx),
         view: view.clone(),
         video_surface: surface.clone(),
     };
@@ -1786,7 +1959,7 @@ fn start(room: String, name: String) -> Running {
             sentry::capture_message(&format!("session ended: {error}"), sentry::Level::Error);
         }
     });
-    Running { stop, thread: Some(thread), chat, screen, camera, devices, audio, share_profile, view, surface }
+    Running { stop, thread: Some(thread), chat, screen, camera, devices, audio, share_profile, extras, view, surface }
 }
 
 /// How often the session view is read: every frame while a video plays in a shown room or
@@ -1830,6 +2003,7 @@ mod tests {
         let (devices, _devices) = channel();
         let (audio, audios) = channel();
         let (share_profile, _profiles) = channel();
+        let (extras, _extras) = channel();
         let view = Arc::new(Mutex::new(SessionView {
             generation: 1,
             local_socket_id: Some("a".into()),
@@ -1838,7 +2012,7 @@ mod tests {
             microphone_enabled: true,
             ..Default::default()
         }));
-        let running = Running { stop: Arc::default(), thread: None, chat, screen, camera, devices, audio, share_profile, view: view.clone(), surface: VideoSurface::default() };
+        let running = Running { stop: Arc::default(), thread: None, chat, screen, camera, devices, audio, share_profile, extras, view: view.clone(), surface: VideoSurface::default() };
         let options = ScreenOptions::default();
         let mut app = App { running: Some(running), share_options: Some(options.clone()), ..Default::default() };
         let _ = tick(&mut app);
