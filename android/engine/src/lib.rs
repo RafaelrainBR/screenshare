@@ -126,6 +126,7 @@ fn start(endpoint: String, room: String, name: String) -> Result<(), String> {
         devices: devices_rx,
         audio: audio_rx,
         share_profile: share_profile_rx,
+        extras: None,
         view: view.clone(),
         video_surface: surface.clone(),
     };

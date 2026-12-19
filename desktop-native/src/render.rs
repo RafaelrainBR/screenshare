@@ -37,6 +37,9 @@ pub struct VideoFrames {
     pub latest: HashMap<(String, String), Arc<VideoFrameSnapshot>>,
     /// When each track last published a frame.
     seen: HashMap<(String, String), Instant>,
+    /// The stream each (peer, track) arrived on: a sender's extra screens are told apart by it
+    /// (session::ScreenShareInfo::stream_id).
+    pub streams: HashMap<(String, String), String>,
 }
 
 impl VideoFrames {
@@ -105,6 +108,7 @@ impl Renderer {
         surface.order.remove(peer);
         surface.latest.retain(|(id, _), _| id != peer);
         surface.seen.retain(|(id, _), _| id != peer);
+        surface.streams.retain(|(id, _), _| id != peer);
     }
 
     /// (frames decoded, frames published to the surface)
@@ -128,8 +132,16 @@ impl Drop for Renderer {
 
 impl RenderSink {
     pub fn add_track(&self, peer: String, track: MediaStreamTrack, runtime: tokio::runtime::Handle) {
+        self.add_stream_track(peer, track, None, runtime);
+    }
+
+    /// add_track, keeping the stream the track came on.
+    pub fn add_stream_track(&self, peer: String, track: MediaStreamTrack, stream: Option<String>, runtime: tokio::runtime::Handle) {
         if self.closed.load(Ordering::Acquire) {
             return;
+        }
+        if let Some(stream) = stream.filter(|stream| !stream.is_empty()) {
+            self.surface.lock().unwrap().streams.insert((peer.clone(), track.id()), stream);
         }
         let MediaStreamTrack::Video(track) = track else {
             return;
@@ -195,6 +207,7 @@ impl RenderSink {
             }
             surface.latest.remove(&key);
             surface.seen.remove(&key);
+            surface.streams.remove(&key);
         });
     }
 }

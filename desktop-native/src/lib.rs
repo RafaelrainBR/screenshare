@@ -154,6 +154,36 @@ enum Command {
         height: u32,
     },
     StopScreen,
+    /// One more screen next to the main one ("screen"): `share_id` is its stream and track id
+    /// (EXTRA_SHARES). It goes only to the peers SetPeerMulti marked, after their main screen.
+    StartExtraScreen {
+        share_id: String,
+        source: ShareSource,
+        profile: ShareProfile,
+        height: u32,
+        #[serde(default)]
+        audio_mode: ScreenAudioMode,
+    },
+    StopExtraScreen {
+        share_id: String,
+    },
+    SetExtraProfile {
+        share_id: String,
+        profile: ShareProfile,
+        height: u32,
+    },
+    /// Whether the peer decodes several screens per person (clientVersion 5+): it gets the extras.
+    /// Kept for peers not created yet: client-versions arrives before user-connected.
+    SetPeerMulti {
+        peer_id: String,
+        multi: bool,
+    },
+    /// Sends (or holds) the audio of one share, "screen" or an extra, without renegotiating:
+    /// a window's sound is already in a screen sharing the computer's (desktop-rune share_audio).
+    SetShareAudio {
+        share_id: String,
+        send: bool,
+    },
     SetMicrophone {
         enabled: bool,
         device_id: Option<String>,
@@ -243,6 +273,137 @@ struct PeerMedia {
     screen_transceivers: Vec<libwebrtc::rtp_transceiver::RtpTransceiver>,
     microphone: Option<RtpSender>,
     camera: Option<libwebrtc::rtp_transceiver::RtpTransceiver>,
+    /// Each extra screen's video (and audio) transceivers, by share id.
+    extras: HashMap<String, Vec<libwebrtc::rtp_transceiver::RtpTransceiver>>,
+}
+
+/// The extra screens' ids, which are also their stream and track ids; the main one is "screen".
+pub const EXTRA_SHARES: [&str; 2] = ["screen-2", "screen-3"];
+
+/// The local preview's peer key for a share: LOCAL_SCREEN for the main one.
+pub fn local_share_key(share_id: &str) -> String {
+    if share_id == "screen" { LOCAL_SCREEN.to_owned() } else { format!("local:{share_id}") }
+}
+
+/// An extra screen (StartExtraScreen) and what it was started with.
+#[cfg(not(feature = "synthetic-test"))]
+struct Extra {
+    capture: Capture,
+    generation: u64,
+    encoding: (ShareProfile, u32),
+    ready: bool,
+    request: Option<i64>,
+}
+
+/// Extras count their capture generations apart from the main screen's, whose equality checks
+/// would otherwise see an extra's events as its own.
+#[cfg(not(feature = "synthetic-test"))]
+const EXTRA_GENERATIONS: u64 = 1 << 40;
+
+/// The audio sender of a share's transceivers: the second one, when it has audio.
+fn audio_sender(senders: &[RtpSender]) -> Option<&RtpSender> {
+    senders.get(1)
+}
+
+/// Holds the audio of a share (set_track None keeps the m-line, so nothing renegotiates) or sends it again.
+fn set_share_audio(sender: &RtpSender, factory: &PeerConnectionFactory, track_id: &str, audio: Option<&libwebrtc::audio_source::native::NativeAudioSource>, send: bool) {
+    let track = audio.filter(|_| send).map(|audio| factory.create_audio_track(track_id, audio.clone()).into());
+    if let Err(error) = sender.set_track(track) {
+        eprintln!("share audio not {}: {error}", if send { "resumed" } else { "held" });
+    }
+}
+
+/// The video (and audio) transceivers of one capture as stream and track `id`, with the share's codecs and encoding.
+#[cfg(not(feature = "synthetic-test"))]
+fn add_capture(
+    peer: &PeerConnection,
+    factory: &PeerConnectionFactory,
+    capture: &Capture,
+    (profile, height): (ShareProfile, u32),
+    id: &str,
+    audio_track: &str,
+) -> Result<Vec<libwebrtc::rtp_transceiver::RtpTransceiver>, String> {
+    let track = factory.create_video_track(id, capture.source.clone());
+    // add_transceiver instead of add_track: it hands back this transceiver, so nothing has to
+    // walk transceivers and call sender().track(), which crashes (0xC0000005) on a sender whose
+    // track was removed by an earlier share.
+    let transceiver = peer
+        .add_transceiver(
+            track.into(),
+            RtpTransceiverInit {
+                direction: RtpTransceiverDirection::SendRecv,
+                stream_ids: vec![id.into()],
+                send_encodings: Vec::new(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    // Codec order and encoding go in before the offer, as in addTracksIfNotPresent.
+    // H264 for every priority: each viewer gets its own encoder, and software VP9 at
+    // 2560x1080 30 fps for three viewers took four cores while NVENC sat idle.
+    let codecs = share::preferred_video_codecs(factory.get_rtp_sender_capabilities(libwebrtc::MediaType::Video).codecs, true);
+    if let Err(error) = transceiver.set_codec_preferences(codecs) {
+        eprintln!("codec preference not applied: {error}");
+    }
+    apply_share_encoding(&transceiver.sender(), profile, height);
+    let mut transceivers = vec![transceiver];
+    if let Some(audio) = &capture.audio {
+        let track = factory.create_audio_track(audio_track, audio.clone());
+        let init = RtpTransceiverInit {
+            direction: RtpTransceiverDirection::SendRecv,
+            stream_ids: vec![id.into()],
+            send_encodings: Vec::new(),
+        };
+        match peer.add_transceiver(track.into(), init) {
+            Ok(transceiver) => transceivers.push(transceiver),
+            Err(error) => {
+                for transceiver in transceivers.drain(..) {
+                    let _ = transceiver.stop();
+                }
+                return Err(error.to_string());
+            }
+        }
+    }
+    Ok(transceivers)
+}
+
+/// An extra's track ids: video `id`, audio `id-audio`.
+fn extra_audio_track(id: &str) -> String {
+    format!("{id}-audio")
+}
+
+/// Adds the ready extras a multi peer lacks; true when something was added.
+#[cfg(not(feature = "synthetic-test"))]
+fn attach_extras(
+    peer: &PeerConnection,
+    factory: &PeerConnectionFactory,
+    extras: &std::collections::BTreeMap<String, Extra>,
+    held_audio: &HashSet<String>,
+    media: &mut PeerMedia,
+) -> Result<bool, String> {
+    let mut added = false;
+    let missing: Vec<_> = extras.iter().filter(|(id, extra)| extra.ready && !media.extras.contains_key(*id)).collect();
+    for (id, extra) in missing {
+        let transceivers = add_capture(peer, factory, &extra.capture, extra.encoding, id, &extra_audio_track(id))?;
+        let senders: Vec<_> = transceivers.iter().map(|t| t.sender()).collect();
+        if held_audio.contains(id) {
+            if let Some(sender) = audio_sender(&senders) {
+                set_share_audio(sender, factory, &extra_audio_track(id), None, false);
+            }
+        }
+        media.extras.insert(id.clone(), transceivers);
+        added = true;
+    }
+    Ok(added)
+}
+
+/// stop(), as for the screen: only that frees the send stream and its encoder. True when one was there.
+fn detach_extra(media: &mut PeerMedia, id: &str) -> bool {
+    media.extras.remove(id).is_some_and(|transceivers| {
+        for transceiver in transceivers {
+            let _ = transceiver.stop();
+        }
+        true
+    })
 }
 
 /// The camera goes after the screen, as the web sender adds it: receivers take the first video
@@ -317,52 +478,9 @@ fn attach_real_screen(
     (profile, height): (ShareProfile, u32),
 ) -> Result<(), String> {
     if media.screen.is_empty() {
-        let track = factory.create_video_track("screen", screen.source.clone());
-        // add_transceiver instead of add_track: it hands back this transceiver, so nothing has to
-        // walk transceivers and call sender().track(), which crashes (0xC0000005) on a sender whose
-        // track was removed by an earlier share.
-        let transceiver = peer
-            .add_transceiver(
-                track.into(),
-                RtpTransceiverInit {
-                    direction: RtpTransceiverDirection::SendRecv,
-                    stream_ids: vec!["screen".into()],
-                    send_encodings: Vec::new(),
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        // Codec order and encoding go in before the offer, as in addTracksIfNotPresent.
-        // H264 for every priority: each viewer gets its own encoder, and software VP9 at
-        // 2560x1080 30 fps for three viewers took four cores while NVENC sat idle.
-        let codecs = share::preferred_video_codecs(factory.get_rtp_sender_capabilities(libwebrtc::MediaType::Video).codecs, true);
-        if let Err(error) = transceiver.set_codec_preferences(codecs) {
-            eprintln!("codec preference not applied: {error}");
-        }
-        let sender = transceiver.sender();
-        apply_share_encoding(&sender, profile, height);
-        media.screen.push(sender);
-        media.screen_transceivers.push(transceiver);
-        if let Some(audio) = &screen.audio {
-            let track = factory.create_audio_track("screen-audio", audio.clone());
-            let init = RtpTransceiverInit {
-                direction: RtpTransceiverDirection::SendRecv,
-                stream_ids: vec!["screen".into()],
-                send_encodings: Vec::new(),
-            };
-            match peer.add_transceiver(track.into(), init) {
-                Ok(transceiver) => {
-                    media.screen.push(transceiver.sender());
-                    media.screen_transceivers.push(transceiver);
-                }
-                Err(error) => {
-                    for transceiver in media.screen_transceivers.drain(..) {
-                        let _ = transceiver.stop();
-                    }
-                    media.screen.clear();
-                    return Err(error.to_string());
-                }
-            }
-        }
+        let transceivers = add_capture(peer, factory, screen, (profile, height), "screen", "screen-audio")?;
+        media.screen = transceivers.iter().map(|t| t.sender()).collect();
+        media.screen_transceivers = transceivers;
     }
     Ok(())
 }
@@ -528,6 +646,25 @@ fn validate_command(command: &Command) -> Result<(), String> {
         Command::SetOutput { volume, .. } if !(0.0..=1.0).contains(volume) => {
             Err("INVALID_ARGUMENT: invalid output volume".into())
         }
+        Command::StartExtraScreen { share_id, .. }
+        | Command::StopExtraScreen { share_id }
+        | Command::SetExtraProfile { share_id, .. }
+            if !EXTRA_SHARES.contains(&share_id.as_str()) =>
+        {
+            Err("INVALID_ARGUMENT: unknown extra screen".into())
+        }
+        Command::SetShareAudio { share_id, .. } if share_id != "screen" && !EXTRA_SHARES.contains(&share_id.as_str()) => {
+            Err("INVALID_ARGUMENT: unknown screen".into())
+        }
+        Command::SetPeerMulti { peer_id, .. } => validate_peer_id(peer_id),
+        // The main screen's rules, through the same arms.
+        Command::StartExtraScreen { source, profile, height, audio_mode, .. } => validate_command(&Command::StartScreen {
+            source: source.clone(),
+            profile: *profile,
+            height: *height,
+            audio_mode: *audio_mode,
+        }),
+        Command::SetExtraProfile { profile, .. } if !(1..=60).contains(&profile.fps) => Err("INVALID_ARGUMENT: fps must be 1..=60".into()),
         _ => Ok(()),
     }
 }
@@ -1012,6 +1149,13 @@ fn run_worker(
     #[cfg(not(feature = "synthetic-test"))]
     let mut share_encoding = (share::SharePreset::Video.profile(), 1080);
     #[cfg(not(feature = "synthetic-test"))]
+    let mut extras: std::collections::BTreeMap<String, Extra> = std::collections::BTreeMap::new();
+    #[cfg(not(feature = "synthetic-test"))]
+    let mut extra_generation: u64 = EXTRA_GENERATIONS;
+    // Peers that get the extras (SetPeerMulti), and shares whose audio is held (SetShareAudio).
+    let mut multi_peers: HashSet<String> = HashSet::new();
+    let mut held_audio: HashSet<String> = HashSet::new();
+    #[cfg(not(feature = "synthetic-test"))]
     let renderer = Renderer::with_surface(surface.clone());
     #[cfg(feature = "synthetic-test")]
     let _ = surface;
@@ -1039,13 +1183,14 @@ fn run_worker(
                     if generation == capture_generation && screen.is_some() =>
                 {
                     let attached = peers.iter().try_for_each(|(peer_id, peer)| {
-                        attach_real_screen(
-                            peer,
-                            &factory,
-                            screen.as_ref().unwrap(),
-                            peer_media.get_mut(peer_id).unwrap(),
-                            share_encoding,
-                        )
+                        let media = peer_media.get_mut(peer_id).unwrap();
+                        attach_real_screen(peer, &factory, screen.as_ref().unwrap(), media, share_encoding)?;
+                        if held_audio.contains("screen") {
+                            if let Some(sender) = audio_sender(&media.screen) {
+                                set_share_audio(sender, &factory, "screen-audio", None, false);
+                            }
+                        }
+                        Ok::<(), String>(())
                     });
                     let result = attached.and_then(|()| {
                         peers.keys().try_for_each(|peer_id| {
@@ -1095,6 +1240,50 @@ fn run_worker(
                     );
                     if let Some(id) = pending_capture_request.take() {
                         result_event(&output, id, Err(reason));
+                    }
+                }
+                CaptureEvent::Ready(generation) if generation >= EXTRA_GENERATIONS => {
+                    let Some((id, extra)) = extras.iter_mut().find(|(_, extra)| extra.generation == generation && !extra.ready) else { continue };
+                    extra.ready = true;
+                    let id = id.clone();
+                    let mut changed = Vec::new();
+                    let attached = peers.iter().filter(|(peer_id, _)| multi_peers.contains(*peer_id)).try_for_each(|(peer_id, peer)| {
+                        if attach_extras(peer, &factory, &extras, &held_audio, peer_media.get_mut(peer_id).unwrap())? {
+                            changed.push(peer_id.clone());
+                        }
+                        Ok::<(), String>(())
+                    });
+                    let result = attached.and_then(|()| changed.iter().try_for_each(|peer_id| negotiate_or_defer(&runtime, &peers, peer_id, &mut pending_renegotiation, &output)));
+                    let request = extras.get_mut(&id).and_then(|extra| extra.request.take());
+                    if result.is_ok() {
+                        preview(&renderer, &factory, &runtime, &local_share_key(&id), generation, &extras[&id].capture.source);
+                        event(&output, json!({ "event": "extraScreenState", "shareId": id, "state": "active" }));
+                    } else {
+                        extras.remove(&id);
+                        renderer.remove(&local_share_key(&id));
+                        for (peer_id, media) in peer_media.iter_mut() {
+                            if detach_extra(media, &id) {
+                                let _ = negotiate_or_defer(&runtime, &peers, peer_id, &mut pending_renegotiation, &output);
+                            }
+                        }
+                        event(&output, json!({ "event": "extraScreenState", "shareId": id, "state": "ended", "reason": result.clone().err() }));
+                    }
+                    if let Some(request) = request {
+                        result_event(&output, request, result);
+                    }
+                }
+                CaptureEvent::Ended(generation, reason) if generation >= EXTRA_GENERATIONS => {
+                    let Some(id) = extras.iter().find(|(_, extra)| extra.generation == generation).map(|(id, _)| id.clone()) else { continue };
+                    let extra = extras.remove(&id).unwrap();
+                    renderer.remove(&local_share_key(&id));
+                    for (peer_id, media) in peer_media.iter_mut() {
+                        if detach_extra(media, &id) {
+                            let _ = negotiate_or_defer(&runtime, &peers, peer_id, &mut pending_renegotiation, &output);
+                        }
+                    }
+                    event(&output, json!({ "event": "extraScreenState", "shareId": id, "state": "ended", "reason": reason }));
+                    if let Some(request) = extra.request {
+                        result_event(&output, request, Err(reason));
                     }
                 }
                 CaptureEvent::CameraReady(generation) if generation == camera_generation && camera.is_some() => {
@@ -1179,6 +1368,17 @@ fn run_worker(
                                             attach_camera(&peer, &factory, camera, &mut media)?;
                                         }
                                     }
+                                    // Last: a receiver that guesses by order still sees the main screen, then the camera.
+                                    #[cfg(not(feature = "synthetic-test"))]
+                                    if multi_peers.contains(&peer_id) {
+                                        attach_extras(&peer, &factory, &extras, &held_audio, &mut media)?;
+                                    }
+                                    #[cfg(not(feature = "synthetic-test"))]
+                                    if held_audio.contains("screen") {
+                                        if let (Some(sender), Some(screen)) = (audio_sender(&media.screen), screen.as_ref()) {
+                                            set_share_audio(sender, &factory, "screen-audio", screen.audio.as_ref(), false);
+                                        }
+                                    }
                                     #[cfg(feature = "synthetic-test")]
                                     if let Some(audio) = microphone.as_ref() {
                                         let track = factory
@@ -1226,7 +1426,7 @@ fn run_worker(
                                             }));
                                             match track_event.track {
                                                 MediaStreamTrack::Video(_) => {
-                                                    render_sink.add_track(id.clone(), track_event.track, render_runtime.clone());
+                                                    render_sink.add_stream_track(id.clone(), track_event.track, Some(stream_id), render_runtime.clone());
                                                 }
                                                 MediaStreamTrack::Audio(track) => {
                                                     if track_event.streams.first().is_none_or(|stream| stream.video_tracks().is_empty()) {
@@ -1242,7 +1442,7 @@ fn run_worker(
                                     polite_by_peer.insert(peer_id.clone(), polite);
                                     ignore_offer.insert(peer_id.clone(), false);
                                     let has_local_tracks = media.microphone.is_some();
-                                    let has_local_tracks = has_local_tracks || !media.screen.is_empty() || media.camera.is_some();
+                                    let has_local_tracks = has_local_tracks || !media.screen.is_empty() || media.camera.is_some() || !media.extras.is_empty();
                                     if !initiate && has_local_tracks {
                                         pending_renegotiation.insert(peer_id.clone());
                                     }
@@ -1713,12 +1913,111 @@ fn run_worker(
                     Command::StopScreen => {
                         capture_generation = capture_generation.wrapping_add(1);
                         screen.take();
+                        held_audio.remove("screen");
                         if let Some(id) = pending_capture_request.take() {
                             result_event(&output, id, Err("CAPTURE_CANCELLED: picker stopped".into()));
                         }
                         let result = detach_screen(&runtime, &peers, &mut peer_media, &mut pending_renegotiation, &output);
                         event(&output, json!({ "event": "screenState", "state": "ended" }));
                         result
+                    }
+                    #[cfg(not(feature = "synthetic-test"))]
+                    Command::StartExtraScreen { share_id, source, profile, height, audio_mode } => {
+                        if extras.contains_key(&share_id) {
+                            Err("RTC_ERROR: that screen is already active".into())
+                        } else if screen.is_none() {
+                            Err("RTC_ERROR: start the main screen first".into())
+                        } else {
+                            extra_generation = extra_generation.wrapping_add(1);
+                            match Capture::start(&source, profile.fps, audio_mode, profile.priority.screencast(), extra_generation, &runtime, capture_sender.clone()) {
+                                Ok(capture) => {
+                                    #[cfg(windows)]
+                                    capture.set_max_height(height);
+                                    extras.insert(share_id.clone(), Extra { capture, generation: extra_generation, encoding: (profile, height), ready: false, request: Some(request_id) });
+                                    event(&output, json!({ "event": "extraScreenState", "shareId": share_id, "state": "picking" }));
+                                    continue;
+                                }
+                                Err(error) => Err(error),
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "synthetic-test"))]
+                    Command::StopExtraScreen { share_id } => {
+                        held_audio.remove(&share_id);
+                        if let Some(extra) = extras.remove(&share_id) {
+                            if let Some(request) = extra.request {
+                                result_event(&output, request, Err("CAPTURE_CANCELLED: picker stopped".into()));
+                            }
+                        }
+                        renderer.remove(&local_share_key(&share_id));
+                        let mut result = Ok(());
+                        for (peer_id, media) in peer_media.iter_mut() {
+                            if detach_extra(media, &share_id) {
+                                result = result.and(negotiate_or_defer(&runtime, &peers, peer_id, &mut pending_renegotiation, &output));
+                            }
+                        }
+                        event(&output, json!({ "event": "extraScreenState", "shareId": share_id, "state": "ended" }));
+                        result
+                    }
+                    #[cfg(not(feature = "synthetic-test"))]
+                    Command::SetExtraProfile { share_id, profile, height } => {
+                        if let Some(extra) = extras.get_mut(&share_id) {
+                            extra.encoding = (profile, height);
+                            extra.capture.set_fps(profile.fps);
+                            #[cfg(windows)]
+                            extra.capture.set_max_height(height);
+                        }
+                        for transceivers in peer_media.values().filter_map(|media| media.extras.get(&share_id)) {
+                            if let Some(video) = transceivers.first() {
+                                apply_share_encoding(&video.sender(), profile, height);
+                            }
+                        }
+                        Ok(())
+                    }
+                    #[cfg(feature = "synthetic-test")]
+                    Command::StartExtraScreen { .. } | Command::StopExtraScreen { .. } | Command::SetExtraProfile { .. } => {
+                        Err("UNSUPPORTED: extra screens in synthetic tests".into())
+                    }
+                    Command::SetPeerMulti { peer_id, multi } => {
+                        let changed = if multi { multi_peers.insert(peer_id.clone()) } else { multi_peers.remove(&peer_id) };
+                        #[cfg(not(feature = "synthetic-test"))]
+                        let result = match (changed, peers.get(&peer_id), peer_media.get_mut(&peer_id)) {
+                            (true, Some(peer), Some(media)) => {
+                                let touched = if multi {
+                                    attach_extras(peer, &factory, &extras, &held_audio, media)
+                                } else {
+                                    let ids: Vec<_> = media.extras.keys().cloned().collect();
+                                    Ok(ids.iter().fold(false, |touched, id| detach_extra(media, id) || touched))
+                                };
+                                touched.and_then(|touched| if touched { negotiate_or_defer(&runtime, &peers, &peer_id, &mut pending_renegotiation, &output) } else { Ok(()) })
+                            }
+                            _ => Ok(()),
+                        };
+                        #[cfg(feature = "synthetic-test")]
+                        let result = { let _ = changed; Ok(()) };
+                        result
+                    }
+                    Command::SetShareAudio { share_id, send } => {
+                        if send { held_audio.remove(&share_id); } else { held_audio.insert(share_id.clone()); }
+                        #[cfg(not(feature = "synthetic-test"))]
+                        {
+                            let (audio, track) = if share_id == "screen" {
+                                (screen.as_ref().and_then(|screen| screen.audio.as_ref()), "screen-audio".to_owned())
+                            } else {
+                                (extras.get(&share_id).and_then(|extra| extra.capture.audio.as_ref()), extra_audio_track(&share_id))
+                            };
+                            for media in peer_media.values() {
+                                let senders: Vec<RtpSender> = if share_id == "screen" {
+                                    media.screen.clone()
+                                } else {
+                                    media.extras.get(&share_id).map(|transceivers| transceivers.iter().map(|t| t.sender()).collect()).unwrap_or_default()
+                                };
+                                if let Some(sender) = audio_sender(&senders) {
+                                    set_share_audio(sender, &factory, &track, audio, send);
+                                }
+                            }
+                        }
+                        Ok(())
                     }
                     Command::ListAudioDevices => {
                         if !adm_acquired && !factory.acquire_platform_adm() {

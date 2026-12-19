@@ -85,6 +85,34 @@ impl ScreenOptions {
     }
 }
 
+/// One of a person's screens as `screen-shares` lists it (common/Packet.kt ScreenShareInfo).
+#[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenShareInfo {
+    pub stream_id: String,
+    /// "Tela 1" or the app's name, never a window title.
+    pub label: String,
+    /// "screen" or "window".
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub audio: bool,
+}
+
+/// First clientVersion that decodes several screens per person (MULTI_SCREEN_VERSION in Packet.kt).
+pub const MULTI_SCREEN_VERSION: u64 = 5;
+
+/// The extra screens (crate::EXTRA_SHARES) and the announcement of all of them.
+#[derive(Clone, Debug)]
+pub enum ExtraControl {
+    Start(String, ScreenOptions),
+    Stop(String),
+    Profile(String, ShareProfile, u32),
+    /// Sends or holds a share's audio ("screen" included) without renegotiating.
+    Audio(String, bool),
+    /// Everything shared now, for `send-screen-shares`; dropped on servers without client-versions.
+    Announce(Vec<ScreenShareInfo>),
+}
+
 #[derive(Clone, Debug)]
 pub enum AudioControl {
     Microphone {
@@ -223,6 +251,14 @@ pub struct SessionView {
     pub local_share: Option<(crate::quality::Problem, usize)>,
     /// The latest room sound, with a count that changes with each one (the UI's sounds.rs plays it).
     pub room_sound: (u64, Option<RoomSound>),
+    /// The server sent client-versions: it relays send-screen-shares, so extra screens can be offered.
+    pub multi_screen: bool,
+    /// Each sharer's screens (screen-shares) by socket id, from clientVersion 5+ senders.
+    pub remote_shares: BTreeMap<String, Vec<ScreenShareInfo>>,
+    /// Our extra screens' state by share id ("picking", "active"; gone once ended), from the engine.
+    pub extra_states: BTreeMap<String, String>,
+    /// Why the last extra screen failed or ended by itself.
+    pub extra_error: Option<String>,
 }
 
 impl SessionView {
@@ -259,6 +295,8 @@ pub struct UiConnection {
     pub audio: std::sync::mpsc::Receiver<(u64, AudioControl)>,
     /// (generation, profile, share height): the running share follows it live.
     pub share_profile: std::sync::mpsc::Receiver<(u64, ShareProfile, u32)>,
+    /// Extra screens; None where the app shares one screen at most (Android).
+    pub extras: Option<std::sync::mpsc::Receiver<(u64, ExtraControl)>>,
     pub view: std::sync::Arc<std::sync::Mutex<SessionView>>,
     pub video_surface: crate::VideoSurface,
 }
@@ -302,6 +340,10 @@ struct Packet {
     qualities: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
     problem: Option<String>,
+    #[serde(default)]
+    versions: Option<serde_json::Map<String, Value>>,
+    #[serde(default)]
+    shares: Option<Vec<ScreenShareInfo>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -328,6 +370,8 @@ pub enum Action {
     SetIceServers(Value),
     /// A packet for the server, e.g. `request-media-state` right after `room-joined`.
     Send(Value),
+    /// Whether the peer gets our extra screens (its clientVersion is 5+).
+    SetPeerMulti { peer_id: String, multi: bool },
 }
 
 pub struct Session {
@@ -341,6 +385,8 @@ pub struct Session {
     unconfirmed_chat: HashMap<String, Instant>,
     /// Our ids from before a reconnect: the server lists them until its ping timeout, as a copy of us.
     pub stale: HashSet<String>,
+    /// Peers known to decode several screens (client-versions).
+    multi_peers: HashSet<String>,
 }
 
 impl Session {
@@ -355,6 +401,7 @@ impl Session {
             view: SessionView::default(),
             unconfirmed_chat: HashMap::new(),
             stale: HashSet::new(),
+            multi_peers: HashSet::new(),
         }
     }
 
@@ -365,7 +412,7 @@ impl Session {
         self.socket_id.as_deref()
     }
     pub fn join(&self) -> Value {
-        json!({"type":"join-room","rid":self.room,"username":self.username,"clientVersion":4})
+        json!({"type":"join-room","rid":self.room,"username":self.username,"clientVersion":MULTI_SCREEN_VERSION})
     }
 
     /// What limits our share (quality::Problem::share_problem), or none to clear it.
@@ -411,6 +458,10 @@ impl Session {
     pub fn camera(&self, active: bool) -> Value {
         json!({"type":if active {"start-camera-share"} else {"stop-camera-share"},"rid":self.room})
     }
+    /// `send-screen-shares` with everything we share now.
+    pub fn screen_shares(&self, shares: &[ScreenShareInfo]) -> Value {
+        json!({"type":"send-screen-shares","rid":self.room,"shares":shares})
+    }
     pub fn screen(&self, active: bool) -> Value {
         json!({"type":if active {"start-screen-share"} else {"stop-screen-share"},"rid":self.room})
     }
@@ -420,6 +471,7 @@ impl Session {
         self.pending.clear();
         self.unconfirmed_chat.clear();
         self.view = SessionView::default();
+        self.multi_peers.clear();
         self.peers.drain().map(Action::RemovePeer).collect()
     }
     pub fn receive(&mut self, frame: &str, generation: u64) -> Result<Vec<Action>, String> {
@@ -483,6 +535,32 @@ impl Session {
                     match packet.problem {
                         Some(problem) => self.view.share_reports.insert(sid, problem),
                         None => self.view.share_reports.remove(&sid),
+                    };
+                }
+            }
+            "client-versions" => {
+                self.view.multi_screen = true;
+                let local = self.socket_id.clone();
+                let multi: HashSet<String> = packet
+                    .versions
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|(sid, version)| Some(sid) != local.as_ref() && version.as_u64().is_some_and(|v| v >= MULTI_SCREEN_VERSION))
+                    .map(|(sid, _)| sid)
+                    .collect();
+                for peer in multi.difference(&self.multi_peers) {
+                    actions.push(Action::SetPeerMulti { peer_id: peer.clone(), multi: true });
+                }
+                for peer in self.multi_peers.difference(&multi) {
+                    actions.push(Action::SetPeerMulti { peer_id: peer.clone(), multi: false });
+                }
+                self.multi_peers = multi;
+            }
+            "screen-shares" => {
+                if let Some(sid) = packet.sid {
+                    match packet.shares.unwrap_or_default() {
+                        shares if shares.is_empty() => self.view.remote_shares.remove(&sid),
+                        shares => self.view.remote_shares.insert(sid, shares.into_iter().take(3).collect()),
                     };
                 }
             }
@@ -551,6 +629,7 @@ impl Session {
                     self.view.screen_sharers.remove(&peer);
                     self.view.camera_sharers.remove(&peer);
                     self.view.share_reports.remove(&peer);
+                    self.view.remote_shares.remove(&peer);
                     if self.peers.remove(&peer) {
                         actions.push(Action::RemovePeer(peer));
                     }
@@ -565,6 +644,7 @@ impl Session {
                 if let Some(peer) = packet.sid {
                     if kind == "screen-share-stopped" {
                         self.view.share_reports.remove(&peer);
+                        self.view.remote_shares.remove(&peer);
                     }
                     let who = self.display_name(&peer);
                     let ours = self.socket_id.as_deref() == Some(peer.as_str());
@@ -754,6 +834,7 @@ fn engine_action(engine: &mut RustEngine, outgoing: &mut VecDeque<Value>, action
             outgoing.push_back(packet);
             return Ok(());
         }
+        Action::SetPeerMulti { peer_id, multi } => json!({"command":"setPeerMulti","peerId":peer_id,"multi":multi}),
     };
     engine.submit(command)
 }
@@ -836,6 +917,7 @@ async fn run_inner(
             while ui.devices.try_recv().is_ok() {}
             while ui.audio.try_recv().is_ok() {}
             while ui.share_profile.try_recv().is_ok() {}
+            while ui.extras.as_ref().is_some_and(|extras| extras.try_recv().is_ok()) {}
             if let Some(tx) = &status {
                 let _ = tx.send(
                     if ui_generation == 1 {
@@ -896,6 +978,8 @@ async fn run_inner(
         let mut share_reported: Option<&str> = None;
         let mut share_snapshot = 0;
         let mut screen_request = None;
+        // Extra screens' start requests, by request id.
+        let mut extra_requests: HashMap<i64, String> = HashMap::new();
         let mut camera_request = None;
         let mut devices_request = None;
         let mut audio_requests = HashSet::new();
@@ -937,7 +1021,9 @@ async fn run_inner(
                                         view.speaking.clone_from(&previous.speaking);
                                         view.screen_quality.clone_from(&previous.screen_quality);
                                         view.screen_quality_count = previous.screen_quality_count;
-                                        view.local_share = previous.local_share;
+                                                        view.local_share = previous.local_share;
+                                        view.extra_states.clone_from(&previous.extra_states);
+                                        view.extra_error.clone_from(&previous.extra_error);
                                         drop(previous);
                                         *ui.view.lock().unwrap() = view;
                                     }
@@ -957,6 +1043,36 @@ async fn run_inner(
                                 if let Err(error) = engine.submit(json!({"command":"setShareProfile","profile":profile,"height":height})) {
                                     ui.view.lock().unwrap().screen_error = Some(error);
                                 }
+                            }
+                        }
+                        while let Some(Ok((generation, control))) = ui.extras.as_ref().map(|extras| extras.try_recv()) {
+                            if generation != ui_generation || session.identity().is_none() {
+                                ui.view.lock().unwrap().extra_error = Some(NOT_CONNECTED.into());
+                                continue;
+                            }
+                            let command = match control {
+                                ExtraControl::Announce(shares) => {
+                                    // Servers without client-versions reject the packet.
+                                    if session.view.multi_screen && outgoing.len() < MAX_PENDING {
+                                        outgoing.push_back(session.screen_shares(&shares));
+                                    }
+                                    continue;
+                                }
+                                ExtraControl::Start(id, options) => options.command().map(|mut command| {
+                                    command["command"] = "startExtraScreen".into();
+                                    command["shareId"] = id.clone().into();
+                                    (Some(id), command)
+                                }),
+                                ExtraControl::Stop(id) => Ok((None, json!({"command":"stopExtraScreen","shareId":id}))),
+                                ExtraControl::Profile(id, profile, height) => Ok((None, json!({"command":"setExtraProfile","shareId":id,"profile":profile,"height":height}))),
+                                ExtraControl::Audio(id, send) => Ok((None, json!({"command":"setShareAudio","shareId":id,"send":send}))),
+                            };
+                            let result = command.and_then(|(started, command)| engine.submit_tracked(command).map(|request| (started, request)));
+                            let mut view = ui.view.lock().unwrap();
+                            match result {
+                                Ok((Some(id), request)) => { extra_requests.insert(request, id.clone()); view.extra_states.insert(id, "pending".into()); view.extra_error = None; }
+                                Ok((None, _)) => {}
+                                Err(error) => view.extra_error = Some(error),
                             }
                         }
                         while let Ok((generation, control)) = ui.audio.try_recv() {
@@ -1114,6 +1230,26 @@ async fn run_inner(
                             if kind == "error" && camera_request.is_some() && event.get("requestId").and_then(Value::as_i64) == camera_request {
                                 view.camera_error = Some(coded(&event, "Falha na câmera."));
                                 if view.camera_state == "pending" { view.camera_state = "ended".into(); }
+                            }
+                            if kind == "extraScreenState" {
+                                if let Some(id) = event.get("shareId").and_then(Value::as_str) {
+                                    match event.get("state").and_then(Value::as_str).unwrap_or("ended") {
+                                        "ended" => {
+                                            view.extra_states.remove(id);
+                                            if let Some(reason) = event.get("reason").and_then(Value::as_str) { view.extra_error = Some(reason.into()); }
+                                        }
+                                        state => { view.extra_states.insert(id.into(), state.into()); }
+                                    }
+                                }
+                            }
+                            if kind == "error" {
+                                if let Some(id) = event.get("requestId").and_then(Value::as_i64).and_then(|request| extra_requests.remove(&request)) {
+                                    view.extra_states.remove(&id);
+                                    view.extra_error = Some(coded(&event, "Falha na captura."));
+                                }
+                            }
+                            if kind == "completed" {
+                                if let Some(request) = event.get("requestId").and_then(Value::as_i64) { extra_requests.remove(&request); }
                             }
                             if kind == "screenState" {
                                 view.screen_state = event.get("state").and_then(Value::as_str).unwrap_or("ended").into();
@@ -1309,7 +1445,7 @@ mod tests {
                 let join = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&join).unwrap(),
-                    json!({"type":"join-room","rid":"room","username":"alice","clientVersion":4})
+                    json!({"type":"join-room","rid":"room","username":"alice","clientVersion":5})
                 );
                 socket.send(Message::Text(r#"{"type":"room-joined","rid":"room","sid":"a"}"#.into())).await.unwrap();
                 socket.send(Message::Text(r#"{"type":"user-list","rid":"room","users":[{"socketId":"a","username":"alice","roomId":"room"}]}"#.into())).await.unwrap();
@@ -1576,6 +1712,7 @@ mod tests {
                     devices,
                     audio,
                     share_profile,
+                    extras: None,
                     view: run_view,
                     video_surface: crate::VideoSurface::default(),
                 }),
@@ -1795,6 +1932,7 @@ mod tests {
                     devices,
                     audio,
                     share_profile,
+                    extras: None,
                     view: run_view,
                     video_surface: crate::VideoSurface::default(),
                 }),
@@ -2025,7 +2163,7 @@ mod tests {
         assert!(endpoint_allowed("wss://example.org/"));
         let spec = |text: &str| serde_json::from_str::<Value>(text).unwrap();
         let mut s = Session::new("room".into(), "same".into());
-        assert_eq!(s.join(), spec(r#"{"type":"join-room","rid":"room","username":"same","clientVersion":4}"#));
+        assert_eq!(s.join(), spec(r#"{"type":"join-room","rid":"room","username":"same","clientVersion":5}"#));
         assert_eq!(s.share_quality(Some("cpu")), spec(r#"{"type":"send-share-quality","rid":"room","problem":"cpu"}"#));
         assert_eq!(s.share_quality(None), spec(r#"{"type":"send-share-quality","rid":"room"}"#));
         let mut chat = s.chat("Hello").unwrap();
@@ -2097,6 +2235,36 @@ mod tests {
         assert!(!s.view.participants.iter().find(|p| p.socket_id == "camera").unwrap().is_muted);
         s.receive(r#"{"type":"user-disconnected","rid":"testRoomId","sid":"camera","username":"c"}"#, 1).unwrap();
         assert!(!s.view.camera_sharers.contains("camera"));
+    }
+
+    #[test]
+    fn several_screens_follow_client_versions_and_screen_shares() {
+        let mut s = Session::new("r".into(), "alice".into());
+        assert!(s.join().to_string().contains(r#""clientVersion":5"#));
+        s.receive(r#"{"type":"room-joined","rid":"r","sid":"a"}"#, 1).unwrap();
+        assert!(!s.view.multi_screen, "an old server never sends client-versions");
+        // Before user-connected, as the server sends it: the engine keeps the flag for the peer to come.
+        let actions = s.receive(r#"{"type":"client-versions","rid":"r","versions":{"a":5,"b":5,"c":4}}"#, 1).unwrap();
+        assert!(s.view.multi_screen);
+        assert_eq!(actions, vec![Action::SetPeerMulti { peer_id: "b".into(), multi: true }]);
+        assert!(s.receive(r#"{"type":"client-versions","rid":"r","versions":{"a":5,"b":5}}"#, 1).unwrap().is_empty());
+        // The same JSON as SHARES_JSON in MessageSpec.kt.
+        s.receive(r#"{"type":"screen-shares","rid":"r","sid":"b","shares":[{"streamId":"screen","label":"Tela 1","kind":"screen","audio":true},{"streamId":"screen-2","label":"Chrome","kind":"window"}]}"#, 1).unwrap();
+        let shares = &s.view.remote_shares["b"];
+        assert_eq!((shares.len(), shares[1].stream_id.as_str(), shares[1].label.as_str(), shares[0].audio), (2, "screen-2", "Chrome", true));
+        s.receive(r#"{"type":"screen-share-stopped","rid":"r","sid":"b"}"#, 1).unwrap();
+        assert!(s.view.remote_shares.is_empty());
+        s.receive(r#"{"type":"screen-shares","rid":"r","sid":"b","shares":[{"streamId":"screen","label":"Tela 1","kind":"screen"}]}"#, 1).unwrap();
+        s.receive(r#"{"type":"screen-shares","rid":"r","sid":"b","shares":[]}"#, 1).unwrap();
+        assert!(s.view.remote_shares.is_empty());
+        let actions = s.receive(r#"{"type":"client-versions","rid":"r","versions":{"a":5}}"#, 1).unwrap();
+        assert_eq!(actions, vec![Action::SetPeerMulti { peer_id: "b".into(), multi: false }]);
+        // The same JSON as SEND_SHARES_JSON in MessageSpec.kt.
+        let sent = s.screen_shares(&[
+            ScreenShareInfo { stream_id: "screen".into(), label: "Tela 1".into(), kind: "screen".into(), audio: true },
+            ScreenShareInfo { stream_id: "screen-2".into(), label: "Chrome".into(), kind: "window".into(), audio: false },
+        ]);
+        assert_eq!(sent, serde_json::from_str::<Value>(r#"{"type":"send-screen-shares","rid":"r","shares":[{"streamId":"screen","label":"Tela 1","kind":"screen","audio":true},{"streamId":"screen-2","label":"Chrome","kind":"window"}]}"#).unwrap());
     }
 
     #[test]
