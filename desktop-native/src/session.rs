@@ -387,6 +387,8 @@ pub struct Session {
     pub stale: HashSet<String>,
     /// Peers known to decode several screens (client-versions).
     multi_peers: HashSet<String>,
+    /// What join-room announces: MULTI_SCREEN_VERSION only where the app shows extra screens.
+    pub client_version: u64,
 }
 
 impl Session {
@@ -402,6 +404,7 @@ impl Session {
             unconfirmed_chat: HashMap::new(),
             stale: HashSet::new(),
             multi_peers: HashSet::new(),
+            client_version: MULTI_SCREEN_VERSION,
         }
     }
 
@@ -412,7 +415,7 @@ impl Session {
         self.socket_id.as_deref()
     }
     pub fn join(&self) -> Value {
-        json!({"type":"join-room","rid":self.room,"username":self.username,"clientVersion":MULTI_SCREEN_VERSION})
+        json!({"type":"join-room","rid":self.room,"username":self.username,"clientVersion":self.client_version})
     }
 
     /// What limits our share (quality::Problem::share_problem), or none to clear it.
@@ -935,6 +938,11 @@ async fn run_inner(
         };
         let mut session = Session::new(room.to_owned(), name.to_owned());
         session.stale.clone_from(&stale);
+        // shortcut: an app without the extras channel (Android, the iced app) shows no extra
+        // screens either, so it stays 4 and sharers spend no encoder on it; give it a tile first.
+        if ui.as_ref().is_none_or(|ui| ui.extras.is_none()) {
+            session.client_version = MULTI_SCREEN_VERSION - 1;
+        }
         let handshake_timeout =
             Duration::from_secs(30).min(deadline.saturating_duration_since(Instant::now()));
         let connection = tokio::time::timeout(handshake_timeout, connect_async(endpoint))
@@ -1445,7 +1453,7 @@ mod tests {
                 let join = socket.next().await.unwrap().unwrap().into_text().unwrap();
                 assert_eq!(
                     serde_json::from_str::<Value>(&join).unwrap(),
-                    json!({"type":"join-room","rid":"room","username":"alice","clientVersion":5})
+                    json!({"type":"join-room","rid":"room","username":"alice","clientVersion":4})
                 );
                 socket.send(Message::Text(r#"{"type":"room-joined","rid":"room","sid":"a"}"#.into())).await.unwrap();
                 socket.send(Message::Text(r#"{"type":"user-list","rid":"room","users":[{"socketId":"a","username":"alice","roomId":"room"}]}"#.into())).await.unwrap();
