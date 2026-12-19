@@ -38,6 +38,8 @@ pub struct State {
     pub camera: bool,
     pub output_muted: bool,
     pub sharing: bool,
+    /// Screens and windows shared at once; more than one says so and stops them all.
+    pub shares: usize,
     pub participants: usize,
     pub remote_sharing: bool,
     /// The update item's text, once a newer release is known.
@@ -165,7 +167,12 @@ pub fn update(state: State) {
         tray.mic.set_text(if state.mic { "Microfone ativo · Silenciar" } else { "Microfone silenciado · Ativar" });
         tray.camera.set_text(if state.camera { "Câmera ativa · Parar" } else { "Câmera desligada · Ligar" });
         tray.output.set_text(if state.output_muted { "Áudio silenciado · Ativar" } else { "Silenciar áudio" });
-        tray.screen.set_text(if state.sharing { "Compartilhando a tela · Parar" } else { "Compartilhar tela ou janela…" });
+        let several = format!("Compartilhando {} · Parar tudo", state.shares);
+        tray.screen.set_text(match (state.sharing, state.shares > 1) {
+            (true, true) => several.as_str(),
+            (true, false) => "Compartilhando a tela · Parar",
+            (false, _) => "Compartilhar tela ou janela…",
+        });
         for item in [&tray.mic, &tray.camera, &tray.screen] {
             item.set_enabled(state.connected);
         }

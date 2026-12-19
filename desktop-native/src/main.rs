@@ -516,6 +516,7 @@ fn tray_state(app: &App) -> tray::State {
     let view = &app.view;
     let local = view.local_socket_id.as_deref();
     tray::State {
+        shares: 0,
         in_room: app.running.is_some(),
         connected: local.is_some(),
         mic: view.microphone_enabled,

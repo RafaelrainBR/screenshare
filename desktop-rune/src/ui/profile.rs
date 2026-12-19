@@ -4,8 +4,10 @@ use std::path::PathBuf;
 use desktop_native::share::{SharePreset, SharePriority, ShareProfile};
 use rune::{El, col, el, row};
 
+use super::icons;
 use super::theme::{self, label, strong};
 use crate::app::Message;
+use crate::shares::{self, LiveShare};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -146,8 +148,42 @@ fn note(live: bool) -> &'static str {
     if live { "Muda na hora, sem reiniciar a transmissão." } else { "Fica salvo para a próxima tela." }
 }
 
+/// What is shared, each with its sound and a stop (the main one stops with "Parar tudo"), and
+/// "Adicionar tela ou janela", or why it cannot (`add`: Err with the reason).
+fn shares_list(shares: &[LiveShare], add: Result<(), &'static str>) -> El {
+    let sending = shares::effective_audio(shares);
+    let mut list = col().w_full().gap(2.0).child(el().px(8.0).pt(4.0).child(label("Compartilhando", 11.0, theme::DIM())));
+    for (share, send) in shares.iter().zip(sending) {
+        let mut line = row().w_full().px(8.0).py(4.0).gap(6.0).center_y().child(label(share.label.as_str(), 14.0, theme::TEXT()).nowrap().truncate().grow(1.0).w(0.0));
+        if share.has_audio {
+            let (glyph, hint) = match (share.wants, send) {
+                (true, true) => (icons::OUTPUT, "Enviando o som · clique para silenciar"),
+                (true, false) => (icons::OUTPUT, "O som já vai por outro compartilhamento"),
+                (false, _) => (icons::OUTPUT_OFF, "Som silenciado · clique para enviar"),
+            };
+            let color = if send { theme::TEXT() } else { theme::DIM() };
+            let sound = el().size(28.0, 28.0).center().radius(6.0).hover_fill(theme::HOVER()).child(theme::icon(glyph, 16.0, color));
+            line = line.child(theme::button(sound, Some(Message::ToggleShareSound(share.id.clone()))).help(hint).help_above());
+        }
+        if share.id != "screen" {
+            let stop = el().size(28.0, 28.0).center().radius(6.0).hover_fill(theme::HOVER()).child(theme::icon(&["M6 6l12 12M18 6 6 18"], 15.0, theme::DIM()));
+            line = line.child(theme::button(stop, Some(Message::StopExtra(share.id.clone()))).help("Parar este").help_above());
+        }
+        list = list.child(line);
+    }
+    list = list.child(match add {
+        Ok(()) => theme::menu_row(label("＋ Adicionar tela ou janela", 14.0, theme::ACCENT()), Message::AddShare),
+        Err(reason) => el().w_full().px(8.0).py(6.0).child(label(reason, 12.0, theme::FAINT()).wrap().shrink()),
+    });
+    if shares.len() > 1 {
+        list = list.child(theme::menu_row(label("Parar tudo", 14.0, theme::RED()), Message::StopShare));
+    }
+    list
+}
+
 /// #share-picker: presets, the three fields, and the source; "Ao vivo" while sharing.
-pub fn menu(page: Menu, profile: ShareProfile, live: bool) -> El {
+/// While live it starts with what is shared (shares_list).
+pub fn menu(page: Menu, profile: ShareProfile, live: bool, shares: &[LiveShare], add: Result<(), &'static str>) -> El {
     let mut body = col().w_full().gap(2.0);
     match page {
         Menu::Main => {
@@ -160,9 +196,11 @@ pub fn menu(page: Menu, profile: ShareProfile, live: bool) -> El {
                     .border(1.0, if picked { theme::ACCENT() } else { theme::LINE() }).child(label(preset_name(p), 12.0, theme::TEXT()));
                 line.child(theme::button(tile, Some(Message::SetProfile(p.profile()))))
             });
-            body = body.gap(6.0)
-                .child(row().w_full().px(6.0).py(4.0).center_y().child(strong("Transmissão", 14.0, theme::TEXT()).grow(1.0)).child(state))
-                .child(presets);
+            body = body.gap(6.0).child(row().w_full().px(6.0).py(4.0).center_y().child(strong("Transmissão", 14.0, theme::TEXT()).grow(1.0)).child(state));
+            if live && !shares.is_empty() {
+                body = body.child(shares_list(shares, add));
+            }
+            body = body.child(presets);
             if preset.is_none() {
                 body = body.child(label("Personalizado", 11.0, theme::DIM()));
             }

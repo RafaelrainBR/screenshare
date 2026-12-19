@@ -48,6 +48,10 @@ impl VideoFrames {
     /// ends, so with one kind shared any track is that kind. With both, PeerConnections.onTrack's
     /// rule applies to the tracks sending lately: screen first, camera after it.
     pub fn kind(&self, peer: &str, track: &str, screen: bool, camera: bool) -> Option<bool> {
+        // An extra screen is neither: it has its own tile (extra).
+        if self.extra(peer, track).is_some() {
+            return None;
+        }
         match (screen, camera) {
             (false, false) => None,
             (true, false) => Some(false),
@@ -55,11 +59,18 @@ impl VideoFrames {
             (true, true) => {
                 // shortcut: a screen idle for 10 s while the camera sends shows the camera as the screen.
                 let live = self.order.get(peer)?.iter().find(|id| {
-                    self.seen.get(&(peer.to_owned(), (*id).clone())).is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+                    self.extra(peer, id).is_none() && self.seen.get(&(peer.to_owned(), (*id).clone())).is_some_and(|at| at.elapsed() < Duration::from_secs(10))
                 });
                 Some(live.is_some_and(|first| first != track))
             }
         }
+    }
+}
+
+impl VideoFrames {
+    /// The extra screen (crate::EXTRA_SHARES) `track` belongs to, by the stream it came on.
+    pub fn extra(&self, peer: &str, track: &str) -> Option<&str> {
+        self.streams.get(&(peer.to_owned(), track.to_owned())).map(String::as_str).filter(|stream| crate::EXTRA_SHARES.contains(stream))
     }
 }
 

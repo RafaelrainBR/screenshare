@@ -3,6 +3,7 @@
 // Release builds are a GUI app on Windows: no console window behind it. Debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
+mod shares;
 mod ui;
 mod window;
 // The iced app's modules without iced in them, shared as they are until the iced app goes.
