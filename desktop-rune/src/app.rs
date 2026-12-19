@@ -385,7 +385,7 @@ pub struct App {
     /// What we share now, the main one ("screen") first; up to shares::MAX.
     pub shares: Vec<LiveShare>,
     /// The audio each share was last told to send, in that session generation.
-    sound_sent: (u64, HashMap<String, bool>),
+    sound_sent: (u64, HashMap<String, (bool, bool)>),
     /// The last send-screen-shares, in that generation.
     announced: Option<(u64, Vec<ScreenShareInfo>)>,
     /// The share last started, so it can start again after a reconnection.
@@ -1354,12 +1354,15 @@ fn sync_shares(app: &mut App) {
         app.sound_sent = (view.generation, HashMap::new());
     }
     let effective = shares::effective_audio(&app.shares);
-    let mut changes: Vec<(String, bool)> = app.shares.iter().zip(effective).filter(|(share, send)| share.has_audio && active(share) && app.sound_sent.1.get(&share.id) != Some(send)).map(|(share, send)| (share.id.clone(), send)).collect();
+    // The main held only because another share covers it keeps its sound for old clients,
+    // which get the main screen alone.
+    let wanted: Vec<((bool, bool), &LiveShare)> = app.shares.iter().zip(effective).map(|(share, send)| ((send, !send && share.wants && share.id == "screen"), share)).collect();
+    let mut changes: Vec<(String, (bool, bool))> = wanted.into_iter().filter(|(audio, share)| share.has_audio && active(share) && app.sound_sent.1.get(&share.id) != Some(audio)).map(|(audio, share)| (share.id.clone(), audio)).collect();
     // Holds before sends: a short gap, never the same sound twice.
-    changes.sort_by_key(|(_, send)| *send);
-    for (id, send) in changes {
-        let _ = running.extras.send((view.generation, ExtraControl::Audio(id.clone(), send)));
-        app.sound_sent.1.insert(id, send);
+    changes.sort_by_key(|(_, (send, _))| *send);
+    for (id, (send, multi_only)) in changes {
+        let _ = running.extras.send((view.generation, ExtraControl::Audio(id.clone(), send, multi_only)));
+        app.sound_sent.1.insert(id, (send, multi_only));
     }
     let ids: HashSet<String> = app.shares.iter().map(|share| share.id.clone()).collect();
     app.sound_sent.1.retain(|id, _| ids.contains(id));

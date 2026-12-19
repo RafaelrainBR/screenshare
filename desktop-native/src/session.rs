@@ -107,8 +107,9 @@ pub enum ExtraControl {
     Start(String, ScreenOptions),
     Stop(String),
     Profile(String, ShareProfile, u32),
-    /// Sends or holds a share's audio ("screen" included) without renegotiating.
-    Audio(String, bool),
+    /// Sends or holds a share's audio ("screen" included) without renegotiating; the third value
+    /// holds it only for peers that get the extras (the hold comes from another share covering it).
+    Audio(String, bool, bool),
     /// Everything shared now, for `send-screen-shares`; dropped on servers without client-versions.
     Announce(Vec<ScreenShareInfo>),
 }
@@ -1073,7 +1074,7 @@ async fn run_inner(
                                 }),
                                 ExtraControl::Stop(id) => Ok((None, json!({"command":"stopExtraScreen","shareId":id}))),
                                 ExtraControl::Profile(id, profile, height) => Ok((None, json!({"command":"setExtraProfile","shareId":id,"profile":profile,"height":height}))),
-                                ExtraControl::Audio(id, send) => Ok((None, json!({"command":"setShareAudio","shareId":id,"send":send}))),
+                                ExtraControl::Audio(id, send, multi_only) => Ok((None, json!({"command":"setShareAudio","shareId":id,"send":send,"multiOnly":multi_only}))),
                             };
                             let result = command.and_then(|(started, command)| engine.submit_tracked(command).map(|request| (started, request)));
                             let mut view = ui.view.lock().unwrap();

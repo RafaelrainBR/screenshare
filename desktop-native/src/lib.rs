@@ -183,6 +183,10 @@ enum Command {
     SetShareAudio {
         share_id: String,
         send: bool,
+        /// Held only for the peers that get the extras (SetPeerMulti): an old client sees only the
+        /// main screen, so the screen whose sound covers it never reaches it and the main keeps its sound.
+        #[serde(default)]
+        multi_only: bool,
     },
     SetMicrophone {
         enabled: bool,
@@ -1155,6 +1159,8 @@ fn run_worker(
     // Peers that get the extras (SetPeerMulti), and shares whose audio is held (SetShareAudio).
     let mut multi_peers: HashSet<String> = HashSet::new();
     let mut held_audio: HashSet<String> = HashSet::new();
+    // The main screen's hold is for multi peers only (SetShareAudio multi_only).
+    let mut main_hold_multi_only = false;
     #[cfg(not(feature = "synthetic-test"))]
     let renderer = Renderer::with_surface(surface.clone());
     #[cfg(feature = "synthetic-test")]
@@ -1185,7 +1191,7 @@ fn run_worker(
                     let attached = peers.iter().try_for_each(|(peer_id, peer)| {
                         let media = peer_media.get_mut(peer_id).unwrap();
                         attach_real_screen(peer, &factory, screen.as_ref().unwrap(), media, share_encoding)?;
-                        if held_audio.contains("screen") {
+                        if held_audio.contains("screen") && (!main_hold_multi_only || multi_peers.contains(peer_id)) {
                             if let Some(sender) = audio_sender(&media.screen) {
                                 set_share_audio(sender, &factory, "screen-audio", None, false);
                             }
@@ -1374,7 +1380,7 @@ fn run_worker(
                                         attach_extras(&peer, &factory, &extras, &held_audio, &mut media)?;
                                     }
                                     #[cfg(not(feature = "synthetic-test"))]
-                                    if held_audio.contains("screen") {
+                                    if held_audio.contains("screen") && (!main_hold_multi_only || multi_peers.contains(&peer_id)) {
                                         if let (Some(sender), Some(screen)) = (audio_sender(&media.screen), screen.as_ref()) {
                                             set_share_audio(sender, &factory, "screen-audio", screen.audio.as_ref(), false);
                                         }
@@ -1914,6 +1920,7 @@ fn run_worker(
                         capture_generation = capture_generation.wrapping_add(1);
                         screen.take();
                         held_audio.remove("screen");
+                        main_hold_multi_only = false;
                         if let Some(id) = pending_capture_request.take() {
                             result_event(&output, id, Err("CAPTURE_CANCELLED: picker stopped".into()));
                         }
@@ -1983,6 +1990,12 @@ fn run_worker(
                         #[cfg(not(feature = "synthetic-test"))]
                         let result = match (changed, peers.get(&peer_id), peer_media.get_mut(&peer_id)) {
                             (true, Some(peer), Some(media)) => {
+                                // The main's sound follows what the peer gets: held with the extras, sent without them.
+                                if held_audio.contains("screen") && main_hold_multi_only {
+                                    if let Some(sender) = audio_sender(&media.screen) {
+                                        set_share_audio(sender, &factory, "screen-audio", screen.as_ref().and_then(|screen| screen.audio.as_ref()), !multi);
+                                    }
+                                }
                                 let touched = if multi {
                                     attach_extras(peer, &factory, &extras, &held_audio, media)
                                 } else {
@@ -1997,8 +2010,11 @@ fn run_worker(
                         let result = { let _ = changed; Ok(()) };
                         result
                     }
-                    Command::SetShareAudio { share_id, send } => {
+                    Command::SetShareAudio { share_id, send, multi_only } => {
                         if send { held_audio.remove(&share_id); } else { held_audio.insert(share_id.clone()); }
+                        if share_id == "screen" {
+                            main_hold_multi_only = multi_only;
+                        }
                         #[cfg(not(feature = "synthetic-test"))]
                         {
                             let (audio, track) = if share_id == "screen" {
@@ -2006,7 +2022,8 @@ fn run_worker(
                             } else {
                                 (extras.get(&share_id).and_then(|extra| extra.capture.audio.as_ref()), extra_audio_track(&share_id))
                             };
-                            for media in peer_media.values() {
+                            for (peer_id, media) in &peer_media {
+                                let send = send || (share_id == "screen" && multi_only && !multi_peers.contains(peer_id));
                                 let senders: Vec<RtpSender> = if share_id == "screen" {
                                     media.screen.clone()
                                 } else {
@@ -2253,6 +2270,18 @@ fn run_worker(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extra_screen_commands_parse_and_older_ones_still_do() {
+        use super::{Command, parse_command};
+        // Sent by session.rs for desktop-rune; Android sends none of these.
+        assert!(matches!(parse_command(r#"{"command":"setShareAudio","shareId":"screen","send":false,"multiOnly":true}"#), Ok(Command::SetShareAudio { multi_only: true, .. })));
+        assert!(matches!(parse_command(r#"{"command":"setShareAudio","shareId":"screen-2","send":true}"#), Ok(Command::SetShareAudio { multi_only: false, .. })));
+        assert!(matches!(parse_command(r#"{"command":"setPeerMulti","peerId":"p","multi":true}"#), Ok(Command::SetPeerMulti { multi: true, .. })));
+        assert!(parse_command(r#"{"command":"stopExtraScreen","shareId":"screen"}"#).is_err(), "the main one stops through stopScreen");
+        assert!(parse_command(r#"{"command":"stopExtraScreen","shareId":"screen-4"}"#).is_err());
+        assert!(matches!(parse_command(r#"{"command":"stopScreen"}"#), Ok(Command::StopScreen)));
+    }
+
     #[test]
     fn wss_has_a_rustls_crypto_provider() {
         // Panics like the 0.1.0 and 0.1.1 betas did on their first wss:// connect when no provider is built in.
