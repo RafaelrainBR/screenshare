@@ -418,7 +418,8 @@ fn attach_camera(peer: &PeerConnection, factory: &PeerConnectionFactory, camera:
         let track = factory.create_video_track("camera", camera.source.clone());
         let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendRecv, stream_ids: vec!["camera".into()], send_encodings: Vec::new() };
         let transceiver = peer.add_transceiver(track.into(), init).map_err(|e| e.to_string())?;
-        let codecs = share::preferred_video_codecs(factory.get_rtp_sender_capabilities(libwebrtc::MediaType::Video).codecs, false);
+        // Each peer gets its own encoder: a phone encodes H264 in hardware, VP9 almost always on the CPU.
+        let codecs = share::preferred_video_codecs(factory.get_rtp_sender_capabilities(libwebrtc::MediaType::Video).codecs, cfg!(target_os = "android"));
         if let Err(error) = transceiver.set_codec_preferences(codecs) {
             eprintln!("codec preference not applied: {error}");
         }

@@ -7,6 +7,8 @@ import org.w3c.dom.mediacapture.MediaStreamConstraints
 import ui.InterfaceMutations
 import kotlin.js.json
 
+internal fun isPhone(userAgent: String): Boolean = Regex("Android|iPhone|iPad").containsMatchIn(userAgent)
+
 class CameraSharing(
     private val resolveUsername: (String) -> String,
     private val localUsername: String,
@@ -84,11 +86,14 @@ class CameraSharing(
     private fun buildMediaStreamConstraints(deviceId: String?): MediaStreamConstraints {
         // IMPORTANTE: kotlin.js.json (objeto JS plano), não um Map do Kotlin —
         // o browser lê width/height/frameRate como propriedades próprias do objeto.
+        // Each person in the room costs one encoder: 720p at 30 fps overheats a phone.
+        val phone = isPhone(window.navigator.userAgent)
+        val fps = if (phone) 24 else 30
         val video: dynamic =
             json(
-                "width" to json("ideal" to 1280),
-                "height" to json("ideal" to 720),
-                "frameRate" to json("ideal" to 30, "max" to 30),
+                "width" to json("ideal" to if (phone) 640 else 1280),
+                "height" to json("ideal" to if (phone) 360 else 720),
+                "frameRate" to json("ideal" to fps, "max" to fps),
                 "resizeMode" to "crop-and-scale",
             )
         if (!deviceId.isNullOrBlank()) video["deviceId"] = json("exact" to deviceId)
