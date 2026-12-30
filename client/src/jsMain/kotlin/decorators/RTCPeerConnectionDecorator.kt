@@ -158,7 +158,10 @@ class RTCPeerConnectionDecorator(
      * no Chrome moderno; H264 fica como fallback de compatibilidade/hardware.
      * [preferHardware] põe na frente os codecs que a GPU codifica (ver [probeHardwareEncoders]).
      */
-    fun preferVideoCodecs(preferHardware: Boolean = false) {
+    fun preferVideoCodecs(
+        preferHardware: Boolean = false,
+        phone: Boolean = false,
+    ) {
         // Mira o sender de VÍDEO (não o primeiro sender): se o mic fosse
         // adicionado antes da tela, firstOrNull() cairia num sender de áudio
         // e a preferência de codec não teria efeito no vídeo.
@@ -169,7 +172,12 @@ class RTCPeerConnectionDecorator(
         // getCapabilities belongs to RTCRtpSender, not RTCPeerConnection.
         val capabilities: dynamic = js("RTCRtpSender.getCapabilities('video')") ?: return
         val allCodecs: Array<dynamic> = capabilities.codecs as Array<dynamic>
-        val order = if (preferHardware) codecOrder(hardwareEncoders) else CODEC_ORDER
+        val order =
+            when {
+                phone -> PHONE_CODEC_ORDER
+                preferHardware -> codecOrder(hardwareEncoders)
+                else -> CODEC_ORDER
+            }
         val primary =
             order.flatMap { id ->
                 allCodecs.filter { codec ->
@@ -353,6 +361,9 @@ fun createRTCIceCandidate(
     ).unsafeCast<Json>()
 
 private val CODEC_ORDER = listOf("vp9", "h264", "vp8", "av1")
+
+/** Phones encode H264 in hardware, but VP9 almost always on the CPU, once per person in the room. */
+private val PHONE_CODEC_ORDER = listOf("h264", "vp8", "vp9", "av1")
 
 /** [CODEC_ORDER] with the hardware-encoded codecs first, each group keeping its order. */
 internal fun codecOrder(hardware: Set<String>): List<String> = CODEC_ORDER.sortedBy { it !in hardware }

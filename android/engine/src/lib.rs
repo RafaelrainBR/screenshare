@@ -324,6 +324,10 @@ pub extern "system" fn Java_com_rafaelrain_screenshare_engine_Engine_takeFrame(m
 
 /// main.rs's tick: our own capture under our socket id, a peer's track as its screen or camera.
 fn collect_frames(session: &mut Running) {
+    // Every tile asks on every display refresh: without a new frame, skip copying the view (chat included).
+    if session.surface.lock().unwrap_or_else(|poison| poison.into_inner()).latest.is_empty() {
+        return;
+    }
     let view = session.view.lock().unwrap_or_else(|poison| poison.into_inner()).clone();
     let mut surface = session.surface.lock().unwrap_or_else(|poison| poison.into_inner());
     for ((peer, track), snapshot) in std::mem::take(&mut surface.latest) {

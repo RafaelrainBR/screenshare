@@ -5,6 +5,7 @@ import decorators.RTCPeerConnectionDecorator
 import decorators.RTCSessionDescription
 import decorators.createRTCIceCandidate
 import decorators.upgradeAudioQualitySdp
+import kotlinx.browser.window
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.await
 import kotlinx.coroutines.launch
@@ -120,10 +121,11 @@ class PeerConnections(
                     val dynamicTrack = track.unsafeCast<dynamic>()
                     dynamicTrack.contentHint = "motion"
 
-                    peerConnection.preferVideoCodecs()
+                    val phone = isPhone(window.navigator.userAgent)
+                    peerConnection.preferVideoCodecs(phone = phone)
                     peerConnection.applyVideoEncoding(
                         trackId = track.id,
-                        maxBitrate = 2_500_000,
+                        maxBitrate = if (phone) 800_000 else 2_500_000,
                         maxFramerate = 30,
                         degradationPreference = "maintain-framerate",
                     )

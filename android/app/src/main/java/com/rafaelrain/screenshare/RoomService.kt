@@ -227,8 +227,9 @@ class RoomService : LifecycleService() {
             val provider = future.get()
             cameraProvider = provider
             provider.unbindAll()
+            // Rotated on the CPU, then encoded once per person in the room: 480p, or the phone overheats.
             val analysis = ImageAnalysis.Builder()
-                .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(android.util.Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
+                .setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(android.util.Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)).build())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
             analysis.setAnalyzer(Executors.newSingleThreadExecutor()) { image ->
