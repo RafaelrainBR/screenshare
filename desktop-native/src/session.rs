@@ -1279,6 +1279,8 @@ async fn run_inner(
                             "screenState" if event.get("state").and_then(Value::as_str) == Some("ended") => Some(session.screen(false)),
                             "microphoneState" => event.get("enabled").and_then(Value::as_bool).map(|enabled| json!({"type":if enabled {"send-unmuted"} else {"send-muted"},"rid":room})),
                             "peerState" => {
+                                // Goes to screenshare.log: stats alone cannot tell a failed link from one never negotiated.
+                                eprintln!("peer {peer}: {}", event.get("state").and_then(Value::as_str).unwrap_or("unknown"));
                                 match event.get("state").and_then(Value::as_str) {
                                     Some("connected") => {
                                         if let Some((attempts, _)) = ice_retries.remove(peer) {
