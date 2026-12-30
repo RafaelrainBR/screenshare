@@ -86,7 +86,7 @@ val cargoBuild by tasks.registering(Exec::class) {
     commandLine(
         listOf("cargo", "ndk", "-P", "29", "-o", layout.buildDirectory.dir("rust/jniLibs").get().asFile.path) +
             rustAbis.flatMap { listOf("-t", it) } +
-            listOf("build") + (if (release) listOf("--release") else emptyList()),
+            listOf("build", "--locked") + (if (release) listOf("--release") else emptyList()),
     )
     // libwebrtc's Java side (livekit.org.webrtc.*), which webrtc-sys copies next to its build output.
     doLast {
