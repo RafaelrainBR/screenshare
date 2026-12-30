@@ -1318,9 +1318,7 @@ async fn run_inner(
         }
         let _ = socket.close(None).await;
         stale.extend(session.identity().map(str::to_owned));
-        for action in session.invalidate() {
-            engine_action(&mut engine, &mut VecDeque::new(), action)?;
-        }
+        // Closes every peer; sending removePeer first failed on a full queue and ended the session.
         engine.close();
         if let Some(ui) = &ui {
             *ui.view.lock().unwrap() = SessionView {
@@ -1489,6 +1487,34 @@ mod tests {
         server.abort();
         assert_eq!(result.unwrap(), Ok(()));
         assert_eq!(joins.load(Ordering::Relaxed), 7);
+    }
+
+    #[tokio::test]
+    async fn a_full_engine_queue_reconnects_instead_of_ending_the_session() {
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_stop = stop.clone();
+        let server = tokio::spawn(async move {
+            // One packet with more peers than the queue holds, faster than the engine creates them.
+            let users: Vec<_> = (0..600).map(|i| json!({"socketId":format!("p{i}"),"username":"p","roomId":"room"})).collect();
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut first = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            first.next().await.unwrap().unwrap();
+            first.send(Message::Text(r#"{"type":"room-joined","rid":"room","sid":"a"}"#.into())).await.unwrap();
+            first.send(Message::Text(json!({"type":"user-list","rid":"room","users":users}).to_string().into())).await.unwrap();
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut second = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            second.next().await.unwrap().unwrap();
+            server_stop.store(true, Ordering::Relaxed);
+            while second.next().await.is_some_and(|frame| frame.is_ok()) {}
+        });
+        let config = r#"{"schemaVersion":1,"iceServers":[],"iceTransportPolicy":"all"}"#;
+        let result = tokio::time::timeout(Duration::from_secs(60), run_controlled(&endpoint, "room", "alice", config, 60, stop.clone(), None)).await;
+        server.abort();
+        assert_eq!(result.unwrap(), Ok(()));
+        assert!(stop.load(Ordering::Relaxed), "never joined again");
     }
 
     #[test]
