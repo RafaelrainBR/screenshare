@@ -873,6 +873,11 @@ fn stats_snapshot(runtime: &Runtime, peer: &PeerConnection) -> Result<serde_json
                 "frameHeight": value.inbound.frame_height,
                 "totalAudioEnergy": value.inbound.total_audio_energy,
                 "trackIdentifier": value.inbound.track_identifier,
+                "packetsReceived": value.received.packets_received,
+                "packetsLost": value.received.packets_lost,
+                "jitter": value.received.jitter,
+                "nack": value.inbound.nack_count,
+                "pli": value.inbound.pli_count,
             })),
             RtcStats::OutboundRtp(value) => outbound.push(json!({
                 "kind": value.stream.kind,
@@ -891,6 +896,8 @@ fn stats_snapshot(runtime: &Runtime, peer: &PeerConnection) -> Result<serde_json
                     "remoteType": remote,
                     "bytesSent": value.candidate_pair.bytes_sent,
                     "bytesReceived": value.candidate_pair.bytes_received,
+                    "rtt": value.candidate_pair.current_round_trip_time,
+                    "available": value.candidate_pair.available_outgoing_bitrate,
                 }));
             }
             _ => {}
@@ -901,7 +908,21 @@ fn stats_snapshot(runtime: &Runtime, peer: &PeerConnection) -> Result<serde_json
         "inbound": inbound,
         "outbound": outbound,
         "selectedCandidatePair": selected_pair,
+        "videoFeedback": {
+            "local": peer.current_local_description().map(|sdp| video_feedback(&sdp.to_string())),
+            "remote": peer.current_remote_description().map(|sdp| video_feedback(&sdp.to_string())),
+        },
     }))
+}
+
+/// Per video section, whether it offers the bandwidth feedback a sender needs to raise its bitrate:
+/// without it a camera stays small however good the network is.
+fn video_feedback(sdp: &str) -> Vec<bool> {
+    sdp.split("\nm=")
+        .skip(1)
+        .filter(|section| section.starts_with("video"))
+        .map(|section| section.contains("transport-wide-cc-extensions") && section.contains(" transport-cc"))
+        .collect()
 }
 
 fn callbacks(peer: &PeerConnection, peer_id: String, output: Arc<EventSink>) {
@@ -2303,6 +2324,14 @@ mod tests {
         for codec in ["video/VP9", "video/H264", "video/VP8", "video/AV1"] {
             assert!(send.iter().any(|c| c.starts_with(codec)), "{codec} missing from this libwebrtc build");
         }
+    }
+
+    #[test]
+    fn video_feedback_needs_both_the_extension_and_the_rtcp_line() {
+        let extension = "a=extmap:3 http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01\r\n";
+        let feedback = "a=rtcp-fb:96 transport-cc\r\n";
+        let sdp = format!("v=0\r\nm=audio 9\r\n{extension}{feedback}m=video 9\r\n{extension}{feedback}m=video 9\r\n{extension}m=video 9\r\n{feedback}");
+        assert_eq!(super::video_feedback(&sdp), [true, false, false]);
     }
 
     #[cfg(not(feature = "synthetic-test"))]
