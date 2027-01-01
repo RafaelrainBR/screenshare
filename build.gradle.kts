@@ -54,6 +54,7 @@ plugins.withType<YarnPlugin> {
         resolution("fast-uri", libs.versions.fastUri.get())
         resolution("serialize-javascript", libs.versions.serializeJavascript.get())
         resolution("follow-redirects", libs.versions.followRedirects.get())
+        resolution("ua-parser-js", libs.versions.uaParserJs.get())
         // Only mocha and karma-webpack use minimatch's named export; karma and glob 7 still need the 3.x default export.
         resolution("**/mocha/glob", libs.versions.mochaGlob.get())
         resolution("**/mocha/minimatch", libs.versions.minimatch.get())
